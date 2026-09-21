@@ -1,0 +1,15 @@
+# 构建产物
+backend/target/
+*.jar
+*.war
+*.class
+
+# 运行产物
+artifacts/logs/
+backend/uploads/
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
