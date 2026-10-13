@@ -1,0 +1,142 @@
+# 同窗集 · 接口契约（V1）
+
+> 与第四周「接口契约」作业口径对齐。这里写的不是实现笔记，而是**前端与后端之间的约定**：
+> 路径、参数、返回结构、状态码，以及每条接口服务的是哪条用户故事／业务规则。
+>
+> 两句总纲：
+> 1. **统一响应体** `{code, message, data}`。`code === 0` 才算成功；失败时 `message`
+>    一律是「用户能看懂的一句话」，`data` 在校验失败时是 `{字段: 提示}`。
+> 2. **HTTP 状态码表达请求本身的结果**：401 未登录 / 403 越权或未认证 / 400 校验失败 /
+>    404 不存在 / 409 状态冲突 / 402 支付失败。（429 验证码发送过频随验证码登录一起移除）
+>    body 里的业务码前三位 = HTTP 状态码，看到 40301 就知道是「未认证」。
+
+---
+
+## 〇、通用约定
+
+| 项 | 约定 |
+|---|---|
+| 身份 | 服务端会话（Cookie `SESSION`）。**客户端不得声明「我是谁」**——请求体里的任何用户字段都不被采信（BR11） |
+| 标识符 | 一律字符串：`U01` / `G01` / `O01` / `V01` / `W01`，与底图编号可对照，不用自增主键对外暴露 |
+| 金额 | 单位「元」，`DECIMAL(10,2)`。返回里同时给数值 `price` 和已格式化的 `priceText`（`¥0` / `¥1,180`） |
+| 信誉 | 可为 `null`。**`null` = 未录入（新同学），`0` = 真实的 0 分**，两者语义不同 |
+| 时间 | 返回两种：原始 `createdAt`（`yyyy-MM-dd HH:mm`）＋ 已格式化的 `xxText`（相对时间/会话时间），前端不自己做时区换算 |
+| 分页 | `?page=1&size=20`，返回 `{items, total, page, size, hasMore, sort}` |
+
+---
+
+## 一、身份 `/api/auth`
+
+| 方法 | 路径 | 需登录 | 请求体 | 返回 `data` | 说明 |
+|---|---|---|---|---|---|
+| ~~POST~~ | ~~`/api/auth/code`~~ | — | — | — | **已移除**（2026-10-19，原「模拟短信通道」验证码发送） |
+| ~~POST~~ | ~~`/api/auth/login-code`~~ | — | — | — | **已移除**（2026-10-19，原 S02 主路径）。登录只留密码登录与注册 |
+| POST | `/api/auth/login` | 否 | `{phone, password}` | `UserView` | 登录主路径。手机号不存在与密码错误**给同一句**「手机号或密码不对」，不给撞库者额外信息 → 401 / 40101 |
+| POST | `/api/auth/register` | 否 | `{phone, nickname, campus, password}` | `UserView` | 新用户默认未认证、信誉 null。手机号已注册 → 409 |
+| POST | `/api/auth/logout` | 否 | — | `null` | 使会话失效 |
+| GET | `/api/auth/me` | **是** | — | `UserView` | 前端进门先调它问「我是谁」，401 就按访客渲染 |
+| POST | `/api/auth/verify` | 是 | `{studentNo, grade?, major?}` | `UserView` | 学生认证（P02/S04）。通过后才能发布与私聊（BR01） |
+
+**`UserView`**：`{id, nickname, campus, verify, verifyLabel, reputation, level, phone, joined, grade, major, studentNo, online, stats}`
+其中 `phone` 已脱敏（`138****0000`）；`stats = {onSale, sold, favorites, reviews, doneOrders}`。
+
+---
+
+## 二、元数据 `/api/meta`
+
+| 方法 | 路径 | 需登录 | 返回 `data` | 说明 |
+|---|---|---|---|---|
+| GET | `/api/health` | 否 | `{status, service}` | 存活探针 |
+| GET | `/api/meta/categories` | 否 | `[{id, name, tags[], fields[{key,label,type,options[]}]}]` | 发布页「字段随分类联动」由它驱动，**前端不写死任何字段名** |
+
+---
+
+## 三、商品 `/api/goods`
+
+| 方法 | 路径 | 需登录 | 参数 / 请求体 | 返回 `data` | 说明 |
+|---|---|---|---|---|---|
+| GET | `/api/goods` | 否 | `cat` `tag` `q` `status`(逗号分隔) `seller` `sort` `page` `size` | `CardPage{items[GoodsCard], total, page, size, hasMore, sort}` | 商品流一次请求全支持。`sort` 用白名单，不接受任意字符串 |
+| GET | `/api/goods/{id}` | 否 | — | `GoodsCard.Detail` | 计一次浏览（看自己的不计）。带 `spec[]`、`seller`(Brief)、`favorited`、`activeHint`、`activeOrderId`（只有订单参与方拿得到，别人的订单号不给——越权边界） |
+| POST | `/api/goods` | 是＋已认证 | `{title, cat, tag, price, description, cover?, fields{}}` | `GoodsCard.Detail` | 未认证 → 403 / 40301。标签不属于该分类 → 400；提交不属于本分类的字段 → 400 |
+| POST | `/api/goods/{id}/status` | 是＋发布者本人 | `{status}` | `GoodsCard.Detail` | `onSale/offShelf/soldOut/reserved`。还有进行中订单时下架 → 409（否则对方面交落空） |
+| PUT | `/api/goods/{id}` | 是＋发布者本人 | `{title, tag, price, description, images?, fields{}}` | `GoodsCard.Detail` | 编辑（P9）。**分类不可改**；`images` 为 `null` 表示不动图，`[]` 表示删光图（回「待补图」重计 72h）。有进行中订单 → 409 |
+| DELETE | `/api/goods/{id}` | 是＋发布者本人 | — | `{id, deleted:true}` | 删除（P9）。**软删**：历史订单与聊天记录仍能引用；删除后详情 404、列表与我的发布不再出现。有进行中订单 → 409 |
+
+**`GoodsCard`**：`{id, title, cat, catName, tag, price, priceText, cover, status, statusLabel, views, asks, sellerId, sellerName, campus, mine, photoLeft, offShelfAt}`
+
+**`Detail`**：`{card, spec[{key,label,value}], description, createdAt, seller(Brief), favorited, activeHint, activeOrderId, activeOrderStatus, activeOrderStatusLabel, meetSuggest, escrowText}`
+
+---
+
+## 四、会话与消息 `/api/conversations`
+
+| 方法 | 路径 | 需登录 | 请求体 | 返回 `data` | 说明 |
+|---|---|---|---|---|---|
+| GET | `/api/conversations` | 是 | — | `[ConversationItem]` | 含对端摘要、未读数、最后一条 |
+| GET | `/api/conversations/{id}/messages` | 是＋参与方 | — | `{convId, head, messages[], counterpartVerified, myBargainUsed, bargainLimit}` | **读消息即标记已读**，未读角标随之归零。非参与方 → 403（猜编号也读不到别人的私聊） |
+| POST | `/api/conversations/{id}/messages` | 是＋参与方＋已认证 | `{text}` | `Message` | 最多 300 字 |
+| POST | `/api/conversations/{id}/bargain` | 是＋参与方＋已认证 | `{price}` | `Message` | 同一方最多 3 轮（BR13），用满 → 409 / 40901；出价高于挂牌价 → 400 |
+| POST | `/api/conversations/open` | 是＋已认证 | `{goodsId}` | `{convId}` | 已有会话就复用，没有就新建。不能和自己聊 → 400 |
+
+**`ConversationItem`**：`{id, peerId, peerName, peerCampus, peerAvatarText, peerOnline, goodsId, goodsTitle, goodsCover, goodsPrice, wantTitle, unread, lastText, lastType, lastAt, lastAtText}`
+
+**`Message`**：`{id, fromId, mine, type(text/bargain), text, price, round, roundLimit, state(pending/accepted/rejected), stateLabel, at, atText}`
+
+---
+
+## 五、订单 `/api/orders`
+
+| 方法 | 路径 | 需登录 | 请求体 | 返回 | 说明 |
+|---|---|---|---|---|---|
+| GET | `/api/orders?role=all\|buyer\|seller` | 是 | — | `[OrderView]` | `role` 由服务端按当前用户算出 |
+| GET | `/api/orders/{id}` | 是＋参与方 | — | `OrderView` | 非参与方 → 403 |
+| POST | `/api/orders` | 是＋已认证 | `{goodsId, meetPlace}` | `OrderView` | 下单即锁定商品为「已预订」。一商品同时只允许一笔有效订单（Q06）→ 409；买自己的 → 400；商品非在售 → 409 |
+| POST | `/api/orders/{id}/pay` | 是＋买家 | `{method}` | **成功 200** `{success:true, requestNo, order, hint}`；**失败 402** `{success:false, requestNo, order, failReason, hint}` | 模拟支付（S42/BR14）。`method=mock_fail` 是 Q09 保留的失败演示入口；金额末两位 `.99` 也自然失败。**失败不是 200 加一句「失败」，而是 402 ＋ 请求号 ＋ 原因 ＋ 可重试** |
+| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done`；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平） |
+| POST | `/api/orders/{id}/cancel` | 是＋参与方 | `{reason?}` | `OrderView` | 取消后商品回到在售，不把商品永久锁死 |
+
+**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary}`
+
+> **BR12**：托管前 `contactPhone` 是脱敏值＋「付款托管后可见完整联系方式」；
+> 托管后是完整号码＋「资金已托管，可直接联系对方」。
+
+---
+
+## 六、我的 `/api/me` 与其他
+
+| 方法 | 路径 | 需登录 | 返回 `data` | 说明 |
+|---|---|---|---|---|
+| GET | `/api/me` | 是 | `MeView{user, stats, notices[], unreadNotices, unreadMessages}` | 个人中心首屏聚合，一次请求拿全，避免进页面连发五六个请求 |
+| GET | `/api/me/goods` | 是 | `CardPage` | 我的发布，可按 `status` 过滤 |
+| GET | `/api/me/favorites` | 是 | `[GoodsCard]` | **失效项保留**（已售出/已下架），不悄悄消失 |
+| POST | `/api/me/favorites/{goodsId}` | 是 | `{favorited}` | 收藏/取消收藏开关，返回切换后的状态，前端不用自己猜 |
+| GET | `/api/me/notices` | 是 | `[Notice{id,text,read,atText}]` | |
+| POST | `/api/me/notices/read` | 是 | `null` | 全部标记已读 |
+| POST | `/api/me/reports` | 是 | `{targetType, targetId, reason, detail}` | `null` | 举报（商品/订单/用户）。`reason` ∈ fake/offsitePay/harassment/prohibited/other；落 `report` 表，状态恒为 `pending`（管理端本版不做） |
+| GET | `/api/me/reports` | 是 | — | `[ReportItem]` | 我提交过的举报与状态（待处理/已处理/已驳回） |
+| GET | `/api/me/credit` | 是 | `CreditView{user(Brief), reputation, level, ledger[], reviews[], note}` | **user 用 Brief，不是数据库行对象**——行对象带着 `password_hash`，直接返回等于把散列发给前端（已修的泄漏点） |
+| GET | `/api/users/{id}/credit` | 否 | `CreditView` | 看别人的信誉页（卖家主页用），访客可读 |
+| GET | `/api/wants` | 否 | `[WantView]` | 求购广场，访客可读（S01） |
+| POST | `/api/wants` | 是＋已认证 | `{title, rangeMin?, rangeMax?}` | 发布求购。不做在售自动匹配（Q05）；区间颠倒 → 400 |
+
+**`MeView.Notice`**：`{id, text, read, atText}`
+**`CreditView.CreditItem`**：`{item, delta, atText}`　**`ReviewItem`**：`{fromId, fromName, fromCampus, stars, text, atText}`
+**`WantView`**：`{id, title, rangeMin, rangeMax, rangeText, byUserId, byName, byCampus, responders, open, createdAtText, mine}`
+
+---
+
+## 七、业务码登记表
+
+| code | 含义 |
+|---|---|
+| 0 | 成功 |
+| 40000 / 40001 | 参数错误 / 校验失败（`data` = `{字段: 提示}`） |
+| 40100 | 还没登录 |
+| 40101 | 手机号或密码不对 |
+| 40108 | 登录失败次数过多，临时锁定 10 分钟（HTTP 429） |
+| 40102—40107 | **已随验证码登录移除**（2026-10-19）：原验证码过期/填错/未获取/重发过频/未注册/已用过的业务码不再使用 |
+| 40200 | 模拟支付失败（HTTP 402，`data` 带请求号） |
+| 40300 / 40301 / 40302 | 不是主人 / 未完成学生认证 / 不是会话或订单的参与方 |
+| 40400 | 资源不存在 |
+| 40900 / 40901 / 40902 | 状态冲突 / 议价轮次用完 / 并发修改 |
+| 50000 | 服务器故障（细节只进日志，不回给前端） |
