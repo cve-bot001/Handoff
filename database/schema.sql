@@ -89,3 +89,43 @@ CREATE TABLE `goods_spec` (
 -- 四、订单
 --    买方/卖方以 id 记录，角色由服务端按当前用户推算，不由前端声明。
 -- ------------------------------------------------------------
+DROP TABLE IF EXISTS `orders`;
+CREATE TABLE `orders` (
+  `id`            VARCHAR(8)    NOT NULL COMMENT '订单编号 O01…',
+  `goods_id`      VARCHAR(8)    NOT NULL,
+  `buyer_id`      VARCHAR(8)    NOT NULL,
+  `seller_id`     VARCHAR(8)    NOT NULL,
+  `status`        VARCHAR(20)   NOT NULL COMMENT 'pendingPay/pendingMeet/pendingReceive/done/canceled',
+  `amount`        DECIMAL(10,2) NOT NULL COMMENT '成交额（元）',
+  `meet_place`    VARCHAR(80)   NULL COMMENT '面交地点与时间',
+  `buyer_ok`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '买方已确认',
+  `seller_ok`     TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '卖方已确认',
+  `escrowed`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '资金已托管（模拟）',
+  `contact_phone` VARCHAR(20)   NULL COMMENT '托管后可见的联系方式快照（BR12）',
+  `reviewed`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '已评价',
+  `cancel_reason` VARCHAR(160)  NULL,
+  `pay_request_no` VARCHAR(40)  NULL COMMENT '支付请求号（失败回执用）',
+  `paid_at`       DATETIME      NULL,
+  `created_at`    DATETIME      NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_orders_buyer` (`buyer_id`,`status`),
+  KEY `idx_orders_seller` (`seller_id`,`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单';
+
+-- ------------------------------------------------------------
+-- 五、会话与消息
+--    会话是双方共享的一条记录（user_a/user_b 按字典序存），避免两边各存一份导致不同步。
+-- ------------------------------------------------------------
+DROP TABLE IF EXISTS `conversation`;
+CREATE TABLE `conversation` (
+  `id`         VARCHAR(8)  NOT NULL COMMENT '会话编号 V01…',
+  `user_a`     VARCHAR(8)  NOT NULL COMMENT '字典序较小的一方',
+  `user_b`     VARCHAR(8)  NOT NULL COMMENT '字典序较大的一方',
+  `goods_id`   VARCHAR(8)  NULL COMMENT '围绕的商品；求购场景为空',
+  `want_title` VARCHAR(120) NULL COMMENT '求购话题（无商品时）',
+  `created_at` DATETIME    NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_conv_a` (`user_a`),
+  KEY `idx_conv_b` (`user_b`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话';
+
