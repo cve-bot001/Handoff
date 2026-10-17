@@ -129,3 +129,41 @@ CREATE TABLE `conversation` (
   KEY `idx_conv_b` (`user_b`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话';
 
+DROP TABLE IF EXISTS `message`;
+CREATE TABLE `message` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT,
+  `conv_id`    VARCHAR(8)   NOT NULL,
+  `from_id`    VARCHAR(8)   NOT NULL,
+  `type`       VARCHAR(16)  NOT NULL DEFAULT 'text' COMMENT 'text/bargain/system',
+  `text`       VARCHAR(500) NULL,
+  `price`      DECIMAL(10,2) NULL COMMENT '议价金额',
+  `round`      INT          NULL COMMENT '议价轮次（上限 3）',
+  `state`      VARCHAR(16)  NULL COMMENT 'rejected/pending/accepted',
+  `read_flag`  TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '对「非发送方」是否已读',
+  `created_at` DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_msg_conv` (`conv_id`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消息';
+
+-- ------------------------------------------------------------
+-- 六、通知 / 收藏 / 信誉流水 / 评价 / 求购
+-- ------------------------------------------------------------
+DROP TABLE IF EXISTS `notification`;
+CREATE TABLE `notification` (
+  `id`         VARCHAR(8)   NOT NULL,
+  `user_id`    VARCHAR(8)   NOT NULL,
+  `text`       VARCHAR(240) NOT NULL,
+  `read_flag`  TINYINT(1)   NOT NULL DEFAULT 0,
+  `created_at` DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_noti_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='站内通知';
+
+DROP TABLE IF EXISTS `favorite`;
+CREATE TABLE `favorite` (
+  `user_id`    VARCHAR(8) NOT NULL,
+  `goods_id`   VARCHAR(8) NOT NULL,
+  `created_at` DATETIME   NOT NULL,
+  PRIMARY KEY (`user_id`,`goods_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='收藏（失效项保留，不物理删除）';
+
