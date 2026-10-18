@@ -167,3 +167,44 @@ CREATE TABLE `favorite` (
   PRIMARY KEY (`user_id`,`goods_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='收藏（失效项保留，不物理删除）';
 
+DROP TABLE IF EXISTS `credit_ledger`;
+CREATE TABLE `credit_ledger` (
+  `id`      BIGINT      NOT NULL AUTO_INCREMENT,
+  `user_id` VARCHAR(8)  NOT NULL,
+  `item`    VARCHAR(80) NOT NULL,
+  `delta`   INT         NOT NULL,
+  `at_label` DATETIME   NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_credit_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='信誉分流水';
+
+DROP TABLE IF EXISTS `review`;
+CREATE TABLE `review` (
+  `id`             BIGINT      NOT NULL AUTO_INCREMENT,
+  `order_id`       VARCHAR(8)  NULL COMMENT '关联订单；种子评价可为空',
+  `target_user_id` VARCHAR(8)  NOT NULL,
+  `from_user_id`   VARCHAR(8)  NOT NULL,
+  `stars`          INT         NOT NULL,
+  `text`           VARCHAR(300) NULL,
+  `created_at`     DATETIME    NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_review_target` (`target_user_id`),
+  KEY `idx_review_order` (`order_id`,`from_user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='评价';
+
+DROP TABLE IF EXISTS `feedback`;
+CREATE TABLE `feedback` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT,
+  `user_id`    VARCHAR(8)   NOT NULL,
+  `text`       VARCHAR(300) NOT NULL,
+  `created_at` DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_feedback_user` (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='问题反馈（本版只做提交与留档）';
+
+-- ------------------------------------------------------------
+-- 举报（用户侧入口；管理端 P20—P22 本版不做，只入库留档）
+--   target_type: goods / order / user
+--   reason:      fake / offsitePay / harassment / prohibited / other
+--   status:      pending / handled / rejected（本版不会流转，留给管理端）
+-- ------------------------------------------------------------
