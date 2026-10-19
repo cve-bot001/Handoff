@@ -22,6 +22,32 @@ SET NAMES utf8mb4;
 --    reputation 可空：NULL = 未录入（新同学）；0 = 真实的 0 分。
 -- ------------------------------------------------------------
 DROP TABLE IF EXISTS `users`;
+CREATE TABLE `users` (
+  `id`            VARCHAR(8)   NOT NULL COMMENT '用户编号 U01…',
+  `nickname`      VARCHAR(32)  NOT NULL COMMENT '昵称',
+  `campus`        VARCHAR(16)  NOT NULL COMMENT '校区：东校区/西校区/南校区(未开放)',
+  `verify_status` VARCHAR(16)  NOT NULL DEFAULT 'notVerified' COMMENT 'verified/notVerified',
+  `reputation`    INT          NULL     COMMENT '信誉分；NULL=未录入，0=真实0分',
+  `level_label`   VARCHAR(16)  NOT NULL DEFAULT '新同学' COMMENT '信用等级文案',
+  `phone`         VARCHAR(20)  NOT NULL COMMENT '手机号原文；对外按规则脱敏',
+  `joined`        DATE         NOT NULL COMMENT '注册日期',
+  `password_hash` VARCHAR(160) NOT NULL COMMENT 'PBKDF2$迭代次数$salt$hash（Base64）',
+  `grade`         VARCHAR(16)  NULL     COMMENT '年级（个人中心档案）',
+  `major`         VARCHAR(32)  NULL     COMMENT '专业',
+  `student_no`    VARCHAR(24)  NULL     COMMENT '学号（认证后回填）',
+  `online`        TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '在线态（演示用）',
+  `notify_message` TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '新消息通知开关',
+  `notify_order`   TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '订单动态通知开关',
+  `notify_system`  TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '系统通知开关',
+  `phone_visibility` VARCHAR(16) NOT NULL DEFAULT 'deal' COMMENT '手机号可见范围：deal/campus/none',
+  `created_at`    DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_users_campus` (`campus`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户';
+
+-- ------------------------------------------------------------
+-- 二、分类（三个方向，不做全品类）
+-- ------------------------------------------------------------
 DROP TABLE IF EXISTS `category`;
 CREATE TABLE `category` (
   `id`    VARCHAR(16) NOT NULL COMMENT 'CAT-BOOK/CAT-DORM/CAT-DIGI',
@@ -207,4 +233,36 @@ CREATE TABLE `feedback` (
 --   target_type: goods / order / user
 --   reason:      fake / offsitePay / harassment / prohibited / other
 --   status:      pending / handled / rejected（本版不会流转，留给管理端）
+-- ------------------------------------------------------------
+DROP TABLE IF EXISTS `report`;
+CREATE TABLE `report` (
+  `id`           VARCHAR(8)   NOT NULL COMMENT '举报编号 R01…',
+  `reporter_id`  VARCHAR(8)   NOT NULL COMMENT '举报人',
+  `target_type`  VARCHAR(16)  NOT NULL COMMENT 'goods / order / user',
+  `target_id`    VARCHAR(8)   NOT NULL COMMENT '被举报对象编号',
+  `reason`       VARCHAR(24)  NOT NULL COMMENT '原因分类',
+  `detail`       VARCHAR(300) NOT NULL COMMENT '情况说明',
+  `status`       VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT 'pending/handled/rejected',
+  `created_at`   DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_report_reporter` (`reporter_id`),
+  KEY `idx_report_target` (`target_type`,`target_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='举报（用户提交，管理端未接入）';
+
+DROP TABLE IF EXISTS `want`;
+CREATE TABLE `want` (
+  `id`         VARCHAR(8)   NOT NULL COMMENT '求购编号 W01…',
+  `title`      VARCHAR(120) NOT NULL,
+  `range_min`  DECIMAL(10,2) NULL COMMENT '期望价下限',
+  `range_max`  DECIMAL(10,2) NULL COMMENT '期望价上限',
+  `by_user_id` VARCHAR(8)   NOT NULL,
+  `responders` INT          NOT NULL DEFAULT 0 COMMENT '响应人数',
+  `is_open`    TINYINT(1)   NOT NULL DEFAULT 1,
+  `created_at` DATETIME     NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='求购（不做自动匹配，Q05）';
+
+-- ------------------------------------------------------------
+-- 七、登录验证码（原 S02）—— 已整体移除（cave 2026-10-19）。
+--    登录只留手机号＋密码与注册；验证码通道（表、接口、前端页签）一并下线。
 -- ------------------------------------------------------------
