@@ -1,0 +1,53 @@
+server:
+  port: 8080
+  servlet:
+    session:
+      timeout: 2h
+      cookie:
+        http-only: true
+        same-site: lax
+
+spring:
+  application:
+    name: tongchuangji
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/tongchuangji?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    # 本地默认 root；部署时用环境变量 DB_PASSWORD 覆盖，仓库里不放明文
+    password: ${DB_PASSWORD:root}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+      pool-name: tcj-pool
+  # 前端页面直接由本服务托管：从 backend/ 目录启动时，../frontend 就是前端根。
+  # 这样前后端同源，Cookie 会话天然生效，也不需要配 CORS。
+  web:
+    resources:
+      static-locations: file:../frontend/,classpath:/static/
+      cache:
+        period: 0
+  mvc:
+    problemdetails:
+      enabled: false
+  servlet:
+    multipart:
+      # 商品图上传：单张 ≤5MB，一次请求最多带 3 张 ＋ 余量
+      max-file-size: 5MB
+      max-request-size: 20MB
+  jackson:
+    default-property-inclusion: always
+    time-zone: Asia/Shanghai
+    date-format: yyyy-MM-dd HH:mm:ss
+
+app:
+  # 会话里只放用户 id；身份一律服务端查库确定，不接受客户端声明「我是谁」
+  session-user-key: TCJ_UID
+  pay:
+    # 模拟支付：为了让「支付失败」可演示（Q09），订单金额的末两位等于该值时判定失败
+    fail-amount-tail: "99"
+
+logging:
+  level:
+    root: INFO
+    edu.neusoft.tongchuangji: DEBUG
