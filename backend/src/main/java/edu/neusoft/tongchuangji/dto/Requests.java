@@ -1,0 +1,206 @@
+package edu.neusoft.tongchuangji.dto;
+
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+
+import java.math.BigDecimal;
+import java.util.Map;
+
+/**
+ * 请求体集中定义。
+ *
+ * 校验消息一律写成「用户看得懂的话」，因为 GlobalExceptionHandler 会把它原样返回给前端标红。
+ */
+public final class Requests {
+
+    private Requests() {
+    }
+
+    public record Register(
+            @NotBlank(message = "请填手机号")
+            @Pattern(regexp = "^1[3-9]\\d{9}$", message = "手机号格式不对（11 位，1 开头）")
+            String phone,
+
+            @NotBlank(message = "请填昵称")
+            @Size(min = 2, max = 12, message = "昵称 2—12 个字")
+            String nickname,
+
+            @NotBlank(message = "请选择校区")
+            @Pattern(regexp = "^(东校区|西校区)$", message = "校区只能是东校区或西校区")
+            String campus,
+
+            @NotBlank(message = "请设置密码")
+            @Size(min = 6, max = 32, message = "密码 6—32 位")
+            String password) {
+    }
+
+    public record Login(
+            @NotBlank(message = "请填手机号")
+            String phone,
+            @NotBlank(message = "请填密码")
+            String password) {
+    }
+
+    // SendCode / LoginByCode 已随验证码登录（原 S02）整体移除（cave 2026-10-19）。
+
+    /** 发布商品：payLoad 是分类专属字段的值（键 = category_field.field_key） */
+    public record Publish(
+            @NotBlank(message = "请填商品标题")
+            @Size(min = 4, max = 40, message = "标题 4—40 个字")
+            String title,
+
+            @NotBlank(message = "请选择分类")
+            String cat,
+
+            @NotBlank(message = "请选择标签")
+            String tag,
+
+            @NotNull(message = "请填价格")
+            @DecimalMin(value = "0", message = "价格不能是负数（0 元赠送请填 0）")
+            BigDecimal price,
+
+            @NotBlank(message = "请写一句商品描述")
+            @Size(min = 5, max = 200, message = "描述 5—200 个字")
+            String description,
+
+            String cover,
+
+            /** 实拍图：先调 /api/uploads 拿到 url 再随发布提交；≤3 张，可不传（走 BR07 待补图） */
+            java.util.List<String> images,
+            Map<String, String> fields) {
+    }
+
+    /**
+     * 编辑已发布的商品（P9）。
+     * 分类不可改——分类决定专属字段，换分类等于换一张表单；要换分类请下架重发。
+     */
+    public record EditGoods(
+            @NotBlank(message = "请填商品标题")
+            @Size(min = 4, max = 40, message = "标题 4—40 个字")
+            String title,
+
+            @NotBlank(message = "请选择标签")
+            String tag,
+
+            @NotNull(message = "请填价格")
+            @DecimalMin(value = "0", message = "价格不能是负数（0 元赠送请填 0）")
+            BigDecimal price,
+
+            @NotBlank(message = "请写一句商品描述")
+            @Size(min = 5, max = 200, message = "描述 5—200 个字")
+            String description,
+
+            /**
+             * null  = 不动图片（编辑文字时不要把图冲掉）
+             * []    = 删光图片（回到「待补图」，重新计时 72 小时）
+             * 非空  = 覆盖整组图片（仍受 ≤3 张约束）
+             */
+            java.util.List<String> images,
+            Map<String, String> fields) {
+    }
+
+    public record SendMessage(
+            @NotBlank(message = "消息不能是空的")
+            @Size(max = 300, message = "单条消息最多 300 字")
+            String text) {
+    }
+
+    public record Bargain(
+            @NotNull(message = "请填你的出价")
+            @DecimalMin(value = "0", message = "出价不能是负数")
+            BigDecimal price) {
+    }
+
+    /** 发起会话：商品详情传 goodsId；求购广场传 wantId。两者至少有一个。 */
+    public record OpenChat(String goodsId, String wantId, String wantTitle) {
+    }
+
+    public record CreateOrder(
+            @NotBlank(message = "缺少商品编号")
+            String goodsId,
+
+            @NotBlank(message = "请填面交地点与时间")
+            @Size(max = 40, message = "面交信息最多 40 个字")
+            String meetPlace) {
+    }
+
+    public record Pay(
+            @NotBlank(message = "请选择支付方式")
+            String method) {
+    }
+
+    public record Cancel(String reason) {
+    }
+
+    /** 发布求购（P08 的「我要求购」模式）：只登记诉求，不做在售匹配（Q05） */
+    public record PublishWant(
+            @NotBlank(message = "请填求购标题")
+            @Size(min = 4, max = 40, message = "标题 4—40 个字")
+            String title,
+
+            @DecimalMin(value = "0", message = "期望价不能是负数")
+            BigDecimal rangeMin,
+
+            @DecimalMin(value = "0", message = "期望价不能是负数")
+            BigDecimal rangeMax) {
+    }
+
+    public record Verify(
+            @NotBlank(message = "请填学号")
+            @Pattern(regexp = "^\\d{8,12}$", message = "学号应为 8—12 位数字")
+            String studentNo,
+            String grade,
+            String major) {
+    }
+
+    /** 订单评价：1—5 星，文字可空 */
+    public record Review(
+            @NotNull(message = "请选择评分")
+            @Min(value = 1, message = "评分最低 1 星")
+            @Max(value = 5, message = "评分最高 5 星")
+            Integer stars,
+            @Size(max = 300, message = "评价最多 300 字")
+            String text) {
+    }
+
+    /** 设置页：字段为 null 表示不改这一项 */
+    public record UpdateSettings(Boolean notifyMessage, Boolean notifyOrder,
+                                 Boolean notifySystem, String phoneVisibility) {
+    }
+
+    public record UpdateCampus(
+            @NotBlank(message = "请选择校区")
+            @Pattern(regexp = "^(东校区|西校区)$", message = "校区只能是东校区或西校区")
+            String campus) {
+    }
+
+    public record Feedback(
+            @NotBlank(message = "请写一下遇到的问题")
+            @Size(min = 5, max = 300, message = "反馈内容 5—300 字")
+            String text) {
+    }
+
+    /**
+     * 举报（P21 的用户侧入口）。
+     * 管理端本版不做，所以只落到 report 表留档，状态恒为 pending。
+     */
+    public record Report(
+            @NotBlank(message = "缺少举报对象类型")
+            String targetType,
+
+            @NotBlank(message = "缺少举报对象")
+            String targetId,
+
+            @NotBlank(message = "请选择举报原因")
+            String reason,
+
+            @NotBlank(message = "请说明具体情况")
+            @Size(min = 5, max = 300, message = "情况说明 5—300 字")
+            String detail) {
+    }
+}
