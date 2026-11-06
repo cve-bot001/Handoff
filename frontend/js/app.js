@@ -384,5 +384,82 @@
   }
 
   /* ============================================================
+   * 四、接口调用与错误处理
+   * ============================================================ */
+  function needLogin(h) {
+    return h === "#/publish" || h.indexOf("#/edit/") === 0 || h === "#/messages" ||
+      h === "#/notices" ||
+      h.indexOf("#/chat") === 0 ||
+      h.indexOf("#/me") === 0 || h === "#/credit" ||
+      h === "#/settings" || h.indexOf("#/order/") === 0;
+  }
+  /**
+   * 页面父级：所有「返回」都回父页面，不再用 history.back()。
+   * 浏览器历史在直达链接、刷新、登录跳转之后不可控（轻则回到登录页，重则 about:blank），
+   * 所以父级必须显式推导出来。详情/卖家页的父级是「来处列表」，其余是固定层级。
+   */
+  function parentOf(h) {
+    h = h || location.hash || "#/home";
+    /* 卖家主页是从商品详情（或列表）点进去的：父级就是上一页；
+       商品详情的父级是「来处列表」，不随详情互跳而改变 */
+    if (h.indexOf("#/seller/") === 0) return ui.sellerFrom || ui.from || "#/home";
+    if (h.indexOf("#/goods/") === 0) return ui.from || "#/home";
+    if (h.indexOf("#/chat") === 0) return "#/messages";
+    if (h === "#/notices") return "#/messages";
+    if (h.indexOf("#/me/") === 0) return "#/me";         // 我的发布 / 订单 / 收藏 / 信誉 → 个人中心
+    if (h === "#/settings" || h.indexOf("#/order/") === 0 || h.indexOf("#/edit/") === 0) return "#/me";
+    return "#/home";
+  }
+
+  /** 替换当前历史条目再渲染：登录成功、保存成功这类「完成态」用它，返回不会退回已完成的表单 */
+  function replaceHash(h) {
+    if (location.hash === h) { route(); return; }
+    if (history.replaceState) history.replaceState(null, "", h);
+    else location.hash = h;
+    route();
+  }
+
+  function nav(h) {
+    if (needLogin(h) && !S.me) {
+      S.pending = h;                       // 记住本来要去哪，登录后送回来（S01）
+      toast("这个动作需要先登录");
+      location.hash = "#/login";
+      return;
+    }
+    /* 进详情/卖家页时记住来处（首页/分类/求购/聊天…），返回才有确定的目的地；
+       详情之间互相跳转不覆盖来处，避免「返回」一层层退商品 */
+    if (h.indexOf("#/seller/") === 0 && location.hash.indexOf("#/seller/") !== 0) {
+      ui.sellerFrom = location.hash || "#/home";          // 卖家主页：回上一页（多半是商品详情）
+    }
+    if (h.indexOf("#/goods/") === 0 && !/^#\/(goods|seller)\//.test(location.hash || "#/home")) {
+      ui.from = location.hash || "#/home";                // 商品详情：回来源列表
+    }
+    if (location.hash === h) {   // 已在同一页（例如从消息页点同一个会话）：手动重渲染
+      route();
+      return;
+    }
+    location.hash = h;
+  }
+  /** 统一的失败处理：401 一律回到登录页并记住来处；其余把后端那句人话原样说给用户 */
+  function fail(e, prefix) {
+    if (e && e.isAuth) {
+      S.me = null;
+      S.pending = location.hash;
+      location.hash = "#/login";
+      toast("登录状态已失效，请重新登录");
+      return;
+    }
+    toast((prefix ? prefix + "：" : "") + (e && e.message ? e.message : "操作失败"));
+  }
+  function refreshBadges() {
+    if (!S.me) { S.badges = { m: 0, n: 0 }; return Promise.resolve(); }
+    return api.me.view().then(function (v) {
+      S.meView = v;
+      S.me = v.user;
+      S.badges = { m: v.unreadMessages, n: v.unreadNotices };
+    }).catch(function () { /* 徽标刷新失败不打断主流程 */ });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
