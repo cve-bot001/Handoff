@@ -461,5 +461,274 @@
   }
 
   /* ============================================================
+   * 五、P01 登录与注册
+   *   验证码登录是主路径（S02）；密码登录保留给课堂演示（种子账号统一 123456）。
+   *   第三方登录整体撤下（cave 拍板）：Q03 本就未接入，挂着「敬请期待」反而占地方。
+   *   布局：桌面左图右表（图上压刊头），手机上图收成顶部横幅。
+   * ============================================================ */
+  /* ============================================================
+   * P01 登录与注册 —— 表单校验链（第五周《用户登录功能前端实现》教学点全部落地）
+   *   ① <form novalidate>：关浏览器原生提示，JS 统一校验
+   *   ② 校验函数返回错误文案（'' = 通过）
+   *   ③ 字段级错误 role="alert" ＋ aria-invalid 同步给读屏器
+   *   ④ 提交时一次性展示全部错误，焦点跳到第一个出错字段
+   *   ⑤ 提交中状态：按钮禁用＋文案，防重复提交
+   *   ⑥ input 时清掉该字段的旧错误；blur 时就地校验，问题尽早暴露
+   *   ⑦ 显示/隐藏密码切换（aria-pressed）
+   *   ⑧ 整体提示 role="status" aria-live="polite"
+   * 与课件示例的差别：账号校验走真实后端（fetch），不在前端写死演示账号。
+   * ============================================================ */
+  var FORM_RULES = {
+    "lg-phone": function (v) {
+      if (!v) return "请输入手机号";
+      if (!/^1[3-9]\d{9}$/.test(v)) return "手机号需为 11 位数字（1 开头）";
+      return "";
+    },
+    "lg-nick": function (v) {
+      if (!v) return "请输入昵称";
+      if (!/^[\u4e00-\u9fa5A-Za-z0-9_]{2,12}$/.test(v)) return "昵称需为 2—12 个字（中文、字母、数字或下划线）";
+      return "";
+    },
+    "lg-pwd": function (v) {
+      if (!v) return "请输入密码";
+      if (v.length < 6 || v.length > 32) return "密码需为 6—32 位";
+      return "";
+    }
+  };
+
+  function loginPage() {
+    /* 已登录还打开登录页，说明是从历史里退回来的：直接送回原目标或首页 */
+    if (S.me) {
+      var back = S.pending || "#/home";
+      S.pending = null;
+      replaceHash(back);
+      return;
+    }
+    var mode = ui.loginMode;
+    var isReg = mode === "register";
+
+    var tabs = [["password", "密码登录"], ["register", "注册"]]
+      .map(function (t) {
+        return '<button data-login-mode="' + t[0] + '" class="' + (mode === t[0] ? "on" : "") + '">' + t[1] + "</button>";
+      }).join("");
+
+    var phone = '<div class="field" data-f="phone"><label for="lg-phone">手机号</label>' +
+      '<input id="lg-phone" name="username" type="tel" inputmode="numeric" maxlength="11" autocomplete="username" placeholder="11 位手机号，例 13812340000">' +
+      '<div class="emsg" role="alert"></div></div>';
+
+    var pwdRow = '<div class="field" data-f="pwd"><label for="lg-pwd">密码</label>' +
+      '<div class="pwd-row">' +
+      '<input id="lg-pwd" name="password" type="password" autocomplete="' + (isReg ? "new-password" : "current-password") + '" placeholder="6—32 位">' +
+      '<button type="button" class="pwd-toggle" id="toggle-password" aria-label="显示密码" aria-pressed="false">显示</button></div>' +
+      '<div class="emsg" role="alert"></div></div>';
+
+    /* 用户协议（含校园交易公约）：登录与注册都必须勾选（cave 2026-10-19 的口径） */
+    var agree = '<label class="agree"><input type="checkbox" id="lg-agree">' +
+      "<span>我已阅读并同意<a class=\"agr-link\" data-act=\"show-agreement\">《同窗集用户协议》</a>" +
+      '<span class="agr-sub">（含校园交易公约）</span></span></label>' +
+      '<div class="emsg" id="lg-agree-err">请先阅读并勾选同意《同窗集用户协议》</div>';
+
+    var fields;
+    if (mode === "password") {
+      fields = phone + pwdRow;
+    } else {
+      fields = phone +
+        '<div class="field" data-f="nickname"><label for="lg-nick">昵称</label>' +
+        '<input id="lg-nick" name="nickname" maxlength="12" autocomplete="nickname" placeholder="2—12 个字">' +
+        '<div class="emsg" role="alert"></div></div>' +
+        '<div class="field" data-f="campus"><label for="lg-campus">校区</label>' +
+        '<select id="lg-campus" name="campus"><option>东校区</option><option>西校区</option></select>' +
+        '<div class="emsg" role="alert"></div></div>' +
+        pwdRow;
+    }
+
+    app.innerHTML =
+      '<div class="login-wrap">' +
+      /* 左：实拍图 ＋ 刊头（logo 的落点）；手机上收成顶部横幅 */
+      '<div class="login-art">' +
+        '<div class="la-brand"><span class="la-logo">同</span>' +
+          '<div><b>同窗集</b><span>TONGCHUANGJI · 校园好物流转</span></div></div>' +
+        '<div class="la-quote"><p>同窗之间，把闲置交给下一个需要的人。</p>' +
+          '<span>教材 · 宿舍大件 · 同校数码 ／ 仅校内面交（BR04）</span></div>' +
+      "</div>" +
+      /* 右：干净的表单纸面 */
+      '<div class="login-form"><div class="lf-inner">' +
+        '<div class="lf-kicker">' + (isReg ? "CREATE ACCOUNT" : "SIGN IN") + "</div>" +
+        '<h1 class="lf-title">' + (isReg ? "加入同窗集" : "欢迎回来") + "</h1>" +
+        '<p class="lf-sub">校园二手交易 · 资金平台托管（模拟）</p>' +
+        '<div class="seg">' + tabs + "</div>" +
+        '<form id="login-form" class="form-wrap" novalidate>' + fields + agree +
+          '<button type="submit" class="btn fill" id="submit-btn" style="width:100%">' +
+            (isReg ? "注册并登录" : "登录") + "</button>" +
+          '<p class="form-msg" id="form-message" role="status" aria-live="polite"></p>' +
+          '<div class="hint" style="text-align:center;margin-top:10px">' +
+            (isReg ? "新用户默认未认证，发布与私聊前需完成学生认证（BR01）"
+                   : "演示账号 13812340000（林晚）／13912342210（周奕），密码 123456") + "</div>" +
+        "</form>" +
+        '<div class="lf-browse"><a href="javascript:;" data-nav="#/home">先随便逛逛 ›</a></div>' +
+      "</div></div></div>";
+
+    /* 常态用户：登录页自动回填上次登录的手机号（只便利输入，不参与身份判断） */
+    if (!isReg) {
+      try {
+        var lastPhone = localStorage.getItem("tcj_last_phone");
+        if (lastPhone) document.getElementById("lg-phone").value = lastPhone;
+      } catch (e) { /* 隐私模式读不到就算了 */ }
+    }
+
+    bindLoginForm(isReg);
+  }
+
+  /* 登录/注册表单的事件绑定：submit / input / blur / 显示密码。
+     每次渲染都重新绑（页面是整树重绘的，旧监听随旧 DOM 一起丢弃）。 */
+  function bindLoginForm(isReg) {
+    var form = document.getElementById("login-form");
+    if (!form) return;
+    var submitBtn = document.getElementById("submit-btn");
+    var formMsg = document.getElementById("form-message");
+
+    function fieldIds() {
+      return isReg ? ["lg-phone", "lg-nick", "lg-pwd"] : ["lg-phone", "lg-pwd"];
+    }
+    function setErr(id, msg) {
+      var input = document.getElementById(id);
+      var box = input.closest(".field");
+      box.querySelector(".emsg").textContent = msg;
+      box.classList.toggle("err", !!msg);
+      input.setAttribute("aria-invalid", msg ? "true" : "false");
+    }
+    function validateField(id) {
+      var input = document.getElementById(id);
+      var v = id === "lg-pwd" ? input.value : input.value.trim();   // 密码不 trim，空格也是密码的一部分
+      var msg = FORM_RULES[id](v);
+      setErr(id, msg);
+      return msg;
+    }
+
+    /* submit：一次性展示全部错误（含协议闸门），焦点跳到第一个出错的地方 */
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      formMsg.textContent = "";
+      var firstBad = null;
+      fieldIds().forEach(function (id) {
+        if (validateField(id) && !firstBad) firstBad = document.getElementById(id);
+      });
+      var agreeOk = agreed();
+      document.getElementById("lg-agree-err").style.display = agreeOk ? "none" : "block";
+      if (!firstBad && !agreeOk) firstBad = document.getElementById("lg-agree");
+      if (firstBad) { firstBad.focus(); return; }
+
+      /* 提交中状态：禁用＋文案，接口回来才恢复 —— 防手抖双击发两单 */
+      submitBtn.disabled = true;
+      submitBtn.textContent = isReg ? "注册中…" : "登录中…";
+      var req = isReg
+        ? api.auth.register({
+            phone: document.getElementById("lg-phone").value.trim(),
+            nickname: document.getElementById("lg-nick").value.trim(),
+            campus: document.getElementById("lg-campus").value,
+            password: document.getElementById("lg-pwd").value
+          })
+        : api.auth.login(document.getElementById("lg-phone").value.trim(),
+                         document.getElementById("lg-pwd").value);
+
+      req.then(function (me) {
+        formMsg.textContent = "";
+        if (!isReg) {
+          try { localStorage.setItem("tcj_last_phone", document.getElementById("lg-phone").value.trim()); } catch (e) {}
+        }
+        afterLogin(me);
+      }).catch(function (e) {
+        if (e.status === 400 && e.data && typeof e.data === "object") {
+          /* 服务端逐字段点名（@Valid）→ 映射到前端字段就地标红 */
+          var map = { phone: "lg-phone", nickname: "lg-nick", password: "lg-pwd" };
+          Object.keys(e.data).forEach(function (k) { if (map[k]) setErr(map[k], e.data[k]); });
+          formMsg.textContent = "请按上面的红字提示修改后再提交";
+        } else {
+          formMsg.textContent = e.message || (isReg ? "注册失败，请重试" : "账号或密码错误，请重试");
+        }
+      }).then(function () {
+        submitBtn.disabled = false;
+        submitBtn.textContent = isReg ? "注册并登录" : "登录";
+      });
+    });
+
+    /* input：改了就清该字段的旧错误；blur：离开就地校验 */
+    fieldIds().forEach(function (id) {
+      var input = document.getElementById(id);
+      input.addEventListener("input", function () {
+        var box = input.closest(".field");
+        if (box.classList.contains("err")) setErr(id, "");
+        formMsg.textContent = "";
+      });
+      input.addEventListener("blur", function () {
+        validateField(id);
+      });
+    });
+
+    /* 显示/隐藏密码（aria-pressed 同步，切完把焦点还给输入框） */
+    var pwdInput = document.getElementById("lg-pwd");
+    document.getElementById("toggle-password").addEventListener("click", function () {
+      var hidden = pwdInput.type === "password";
+      pwdInput.type = hidden ? "text" : "password";
+      this.textContent = hidden ? "隐藏" : "显示";
+      this.setAttribute("aria-label", hidden ? "隐藏密码" : "显示密码");
+      this.setAttribute("aria-pressed", String(hidden));
+      pwdInput.focus();
+    });
+  }
+
+  /* 表单内字段的就地报错（发布页等也在用） */
+  function fieldError(name, msg) {
+    var box = document.querySelector('[data-f="' + name + '"]');
+    if (!box) { toast(msg); return; }
+    box.classList.add("err");
+    var m = box.querySelector(".emsg");
+    if (m) m.textContent = msg;
+    box.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  /* 登录/注册前的协议闸门：submit 里统一校验 */
+  function agreed() {
+    var c = document.getElementById("lg-agree");
+    return !!(c && c.checked);
+  }
+
+  /* 《同窗集用户协议》：把原来的「用户协议」与「校园交易公约」合并成一份，全文弹层阅读 */
+  function showAgreement() {
+    var paras = [
+      ["一、账号与实名认证", "同窗集仅面向本校在读学生开放。一人一号，注册账号须绑定本人手机号。发布商品、发起私聊前须完成学生认证；未认证用户无法使用上述功能（规则 BR01）。"],
+      ["二、校园交易公约", "1. 本平台仅限本校学生之间交易，不接受校外人员与商家入驻。\n2. 交易方式仅限校内公共地点当面交割，不提供邮寄与跑腿（规则 BR04）。\n3. 交易时应当面验货：数码产品当场开机查验，图书当场核对版本与品相。"],
+      ["三、资金托管（模拟）", "平台提供资金托管功能，买家付款后货款由平台保管，买家确认收货后才会打给卖家。注意：本平台为课程项目，托管为模拟功能，不发生任何真实资金流转。"],
+      ["四、信誉分", "交易完成后双方互相评价，信誉分累积并公开可见（未产生评价时显示「新同学」，未录入不等于 0 分）。信誉分是其他同学判断是否交易的重要依据。"],
+      ["五、商品信息责任", "卖家对商品描述的真实性负责，须如实标注成色、瑕疵与配件情况。已进入交易的商品在托管期内不得擅自转卖他人。"],
+      ["六、联系方式的保护", "手机号等联系方式在订单进入托管后才向交易对方可见；其余场景下他人无法看到你的联系方式（规则 BR12）。"],
+      ["七、禁止行为", "禁止发布违法违规商品、虚假信息、非本人所有的物品；禁止引导脱离平台私下转账——脱离平台交易产生的损失由交易双方自行承担。"],
+      ["八、协议的说明", "本协议为《同窗集》课程项目演示文本，与真实平台条款形制一致，供教学演示使用。勾选「我已阅读并同意」即表示你已阅读并接受以上全部内容。"]
+    ];
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.id = "agr-mask";
+    mask.innerHTML = '<div class="modal agr-modal"><h3>同窗集用户协议</h3>' +
+      '<div class="m-sub">含《校园交易公约》· 请在勾选前完整阅读</div>' +
+      '<div class="agr-body">' + paras.map(function (p) {
+        return "<h4>" + p[0] + "</h4><p>" + esc(p[1]) + "</p>";
+      }).join("") + "</div>" +
+      '<button class="btn fill" style="width:100%;margin-top:14px" data-act="close-agreement">我已读完</button></div>';
+    app.appendChild(mask);
+  }
+
+  function afterLogin(me) {
+    S.me = me;
+    var back = S.pending;               // 被拦截的页面优先（S01 异常验收）
+    S.pending = null;
+    return refreshBadges().then(function () {
+      /* replace 而不是 push：登录页那条历史被目标页顶掉，登录后按返回不会再回到登录页。
+         replaceHash 内部只调用一次 route()，不再和 hashchange 撞成双重渲染。 */
+      replaceHash(back || "#/home");
+      toast("欢迎回来，" + me.nickname);
+    });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
