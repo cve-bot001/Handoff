@@ -753,3 +753,311 @@ a { color: var(--primary-700); text-decoration: none; }
 #toast.show { opacity: 1; transform: translateX(-50%); }
 
 /* ============================================================
+ * v1 首页专属：hero ／ 悬浮卡舞台 ／ 品类入口卡 ／ 信任条 ／ 页脚
+ * 结构照设计稿，数据全部真实（编造的统计一律不搬）。
+ * 仅桌面展示（<720px 隐藏，手机首页保持「分类页签＋商品流」的紧凑形态）。
+ * ============================================================ */
+.vwrap { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
+
+.hero { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: center;
+  padding-top: 52px; padding-bottom: 56px; }
+.pill { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 13px;
+  border-radius: var(--r-pill); background: var(--surface); border: 1px solid var(--border);
+  font-size: 12.5px; color: var(--text2); box-shadow: var(--sh-card); }
+.pill .ic { width: 15px; height: 15px; color: var(--primary); }
+.hero h1 { font-size: 42px; line-height: 1.26; font-weight: 600; letter-spacing: -.5px; margin: 20px 0 16px; }
+.hero h1 em { font-style: normal; color: var(--primary-700); white-space: nowrap; padding: 0 3px; border-radius: 4px;
+  background: linear-gradient(to top, var(--primary-100) 0%, var(--primary-100) 30%, transparent 30%); }
+.hero-sub { font-size: 15px; color: var(--text2); line-height: 1.75; max-width: 430px; }
+.hero-sub b { color: var(--text); font-weight: 500; }
+.hero-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.hero-tags .lbl { font-size: 12.5px; color: var(--text3); }
+.hero-tags .ht { cursor: pointer;
+  padding: 4px 12px; border-radius: var(--r-pill); background: var(--surface);
+  border: 1px solid var(--divider); font-size: 12.5px; color: var(--text2); cursor: pointer;
+  transition: all var(--ease);
+}
+.hero-tags .ht:hover { border-color: var(--primary); color: var(--primary-700); background: var(--primary-50); }
+.hero-stats { display: flex; gap: 32px; margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--border); }
+.hero-stats div b { display: block; font-size: 21px; font-weight: 600; letter-spacing: -.3px; font-variant-numeric: tabular-nums; }
+.hero-stats div b i { font-style: normal; font-size: 12px; font-weight: 500; color: var(--text3); margin-left: 2px; }
+.hero-stats div span { font-size: 12.5px; color: var(--text3); }
+
+/* 悬浮卡舞台：三张真实商品卡（按浏览量取前三），轻旋浮动 */
+.stage { position: relative; height: 420px; }
+.stage::before { content: ""; position: absolute; left: 50%; top: 44%; transform: translate(-50%, -50%);
+  width: 390px; height: 390px; border-radius: 50%;
+  background: radial-gradient(circle, var(--primary-50) 0%, rgba(232, 247, 242, 0) 68%); }
+.fcard { position: absolute; background: #fff; border-radius: var(--r-card); box-shadow: var(--sh-h);
+  padding: 10px; cursor: pointer; transition: transform .35s var(--ease-c); }
+.fcard:hover { transform: translateY(-8px) rotate(0deg) !important; z-index: 9; }
+.fcard .fimg { border-radius: 11px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.fcard .fimg .imgbox { width: 100%; height: 100%; border-radius: 11px; }
+.fcard .fbody { padding: 10px 6px 4px; }
+.fcard .fbody h4 { font-size: 12.5px; font-weight: 500; line-height: 1.4; margin-bottom: 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fcard .fbody .fp { display: flex; align-items: baseline; gap: 6px; }
+.fcard .fbody .fp b { font-size: 17px; font-weight: 600; color: var(--accent); letter-spacing: -.4px;
+  font-variant-numeric: tabular-nums; }
+.fcard .fbody .fp s { font-size: 11px; color: var(--text3); }
+.fcard .fcap { display: inline-block; margin-top: 8px; padding: 2.5px 8px; border-radius: 6px;
+  font-size: 10.5px; font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: top; background: var(--primary-50); color: var(--primary-700); }
+.fc1 { left: 0; top: 182px; width: 178px; transform: rotate(-5deg); z-index: 2; }
+.fc1 .fimg { height: 118px; }
+.fc2 { left: 50%; margin-left: -120px; top: 14px; width: 240px; z-index: 4; }
+.fc2 .fimg { height: 158px; }
+.fc3 { right: 0; top: 156px; width: 182px; transform: rotate(4deg); z-index: 2; }
+.fc3 .fimg { height: 120px; }
+.fcard .badge { position: absolute; top: -9px; left: 16px; height: 22px; padding: 0 9px; border-radius: 6px;
+  background: var(--primary); color: #fff; font-size: 11px; font-weight: 500; display: flex; align-items: center;
+  box-shadow: 0 3px 8px rgba(18, 166, 122, .3); }
+.fcard .badge.blue { background: var(--blue); box-shadow: 0 3px 8px rgba(59, 130, 214, .3); }
+
+/* 区块头（首页用；与通用 .sect 分开，v1 的左题右操作布局） */
+.sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+.sec-head h2 { font-size: 22px; font-weight: 600; letter-spacing: -.3px; }
+.sec-head p { font-size: 13px; color: var(--text3); margin-top: 5px; }
+.sec-head .sort { margin-left: 0; font-size: 12.5px; }
+
+/* 三大品类入口卡 */
+.vcats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 56px; }
+.vcat { background: #fff; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden;
+  transition: all .28s var(--ease-c); display: block; cursor: pointer; }
+.vcat:hover { transform: translateY(-5px); box-shadow: var(--sh-h); border-color: transparent; }
+.vcat-art { height: 150px; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; }
+.vcat-art .ph { font-size: 64px; position: relative; z-index: 1; transform: rotate(-4deg);
+  filter: drop-shadow(0 10px 12px rgba(13, 31, 26, .14));
+  font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; }
+.vcat:hover .vcat-art .ph { transform: rotate(-4deg) scale(1.09); }
+.vcat-art::after { content: ""; position: absolute; width: 150px; height: 150px; border-radius: 50%;
+  background: rgba(255, 255, 255, .5); top: -40px; right: -40px; }
+/* 频道卡改用实拍图后：白色圆装饰会压在照片上，有图时去掉；图 cover 铺满并轻微放大 */
+.vcat-art.has-img { background: var(--sunken); }
+.vcat-art.has-img::after { display: none; }
+.vcat-art.has-img img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  transition: transform .45s var(--ease-c);
+}
+.vcat:hover .vcat-art.has-img img { transform: scale(1.045); }
+.vcat[data-cat="CAT-BOOK"] .vcat-art { background: var(--primary-50); color: var(--primary); }
+.vcat[data-cat="CAT-DORM"] .vcat-art { background: var(--amber-50);  color: var(--amber); }
+.vcat[data-cat="CAT-DIGI"] .vcat-art { background: var(--blue-50);   color: var(--blue); }
+.vcat-body { padding: 18px 20px 20px; }
+.vcat-body h3 { font-size: 16px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.vcat-body h3 .go { margin-left: auto; width: 26px; height: 26px; border-radius: 50%; background: var(--sunken);
+  display: flex; align-items: center; justify-content: center; color: var(--text3);
+  font-size: 13px; transition: all .25s var(--ease-c); }
+.vcat:hover .vcat-body h3 .go { background: var(--primary); color: #fff; transform: translateX(2px); }
+.vcat-body p { font-size: 13px; color: var(--text2); line-height: 1.65; min-height: 42px; }
+.vcat-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px; padding-top: 13px; border-top: 1px dashed var(--border); }
+.vcat-tags span { padding: 3.5px 10px; border-radius: 6px; background: var(--bg); font-size: 12px; color: var(--text2); cursor: pointer;
+  cursor: pointer; transition: all var(--ease); }
+.vcat-tags span:hover { background: var(--primary-50); color: var(--primary-700); }
+
+/* 信任保障条 */
+.vtrust { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--border);
+  border: 1px solid var(--border); border-radius: var(--r-card); overflow: hidden; margin-bottom: 56px; }
+.vtrust .t { background: #fff; padding: 20px 22px; display: flex; gap: 14px; }
+.vt-ic { width: 38px; height: 38px; border-radius: 11px; background: var(--primary-50); color: var(--primary);
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 17px; }
+.vtrust .t h4 { font-size: 13.5px; font-weight: 600; margin-bottom: 3px; }
+.vtrust .t p { font-size: 12px; color: var(--text3); line-height: 1.55; }
+
+/* 页脚 */
+.vfoot { border-top: 1px solid var(--border); background: #fff; padding: 32px 0; margin-top: 20px; }
+.vfoot-in { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.vfoot p { font-size: 12.5px; color: var(--text3); }
+.vfoot nav { display: flex; gap: 22px; }
+.vfoot nav span { font-size: 12.5px; color: var(--text2); cursor: pointer; transition: color var(--ease); }
+.vfoot nav span:hover { color: var(--primary-700); }
+
+/* 这些 v1 桌面件只在首页隐藏（hero 是首页专属）；求购页的分类卡在手机上要显示，
+   并在窄屏下改单列堆叠 */
+@media (max-width: 719.9px) {
+  .home-page .hero, .home-page .stage, .home-page .vcats,
+  .home-page .vtrust, .home-page .vfoot, .home-page .sec-head { display: none; }
+  .vcats { grid-template-columns: 1fr; gap: 14px; margin-bottom: 40px; }
+  .vcat-art { height: 120px; }
+}
+
+/* 中等桌面宽度（720—1100px）：hero 右列只有 ~360px，
+   三张悬浮卡按原尺寸必然互相压住标题——等比收紧卡片并错开堆叠位置 */
+@media (min-width: 720px) and (max-width: 1100px) {
+  .hero { gap: 20px; }
+  .hero h1 { font-size: 34px; }
+  .hero-sub { font-size: 14px; }
+  .stage { height: 380px; }
+  .stage::before { width: 310px; height: 310px; }
+  .fc1 { left: -4px; top: 176px; width: 150px; }
+  .fc1 .fimg { height: 92px; }
+  .fc2 { margin-left: -95px; top: 10px; width: 190px; }
+  .fc2 .fimg { height: 122px; }
+  .fc2 .fbody h4 { font-size: 12px; }
+  .fc3 { right: -6px; top: 158px; width: 152px; }
+  .fc3 .fimg { height: 94px; }
+  .vtrust { grid-template-columns: repeat(2, 1fr); }
+  .vtrust .t { padding: 16px 18px; }
+}
+
+/* ============================================================
+ * 消息 P10：会话列表
+ * ============================================================ */
+.conv { display: flex; gap: 12px; padding: 13px 15px; align-items: center; cursor: pointer;
+  transition: background var(--ease); }
+.conv:hover { background: var(--primary-50); }
+.conv + .conv { border-top: 1px solid var(--divider); }
+.conv .conv-main { flex: 1; min-width: 0; }
+.conv .conv-line { display: flex; align-items: baseline; gap: 8px; }
+.conv .conv-name { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conv .conv-time { margin-left: auto; font-size: 11.5px; color: var(--text3); flex: none; font-variant-numeric: tabular-nums; }
+.conv .conv-prev { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+.conv .conv-prev p { flex: 1; min-width: 0; font-size: 13.5px; color: var(--text2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conv .conv-prev .bdg { flex: none; min-width: 18px; height: 18px; padding: 0 5px; background: var(--accent);
+  color: #fff; border-radius: var(--r-pill); font-size: 10.5px; line-height: 18px; text-align: center; font-weight: 600; }
+.conv .conv-good { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 9px;
+  background: var(--sunken); border-radius: 8px; font-size: 11.5px; color: var(--text2); }
+.conv .conv-good svg { width: 14px; height: 14px; flex: none; color: var(--primary); }
+.conv .conv-good b { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; min-width: 0; }
+.conv .conv-good .gp { color: var(--accent); font-weight: 600; margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
+
+/* ============================================================
+ * 聊天 P11：结构参考微信网页版 / Telegram Web
+ *   桌面（≥720px）：左侧常驻会话列表 ＋ 右侧对话区，无需「返回」
+ *   手机（<720px）：单栏对话 ＋ 顶栏「‹ 返回」文字按钮
+ * ============================================================ */
+.chat-page { padding-top: 0; }
+.chat-wrap {
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  display: flex; flex-direction: column; background: var(--bg);
+}
+.chat-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* 桌面双栏的左栏：会话列表（移动端隐藏） */
+.chat-side { display: none; }
+
+/* 顶栏（页内，不是全局顶栏） */
+.chat-top {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px; background: rgba(255, 255, 255, .96); backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid var(--border);
+}
+/* 返回：文字按钮，触达区 ≥36px（只留一个「‹」字符老用户找不到） */
+.chat-top .back {
+  display: flex; align-items: center; gap: 2px; flex: none;
+  min-height: 36px; padding: 0 10px 0 4px; margin-left: -4px;
+  font-size: 13.5px; font-weight: 500; color: var(--text2);
+  border-radius: var(--r-sm); transition: all var(--ease);
+}
+.chat-top .back:hover { background: var(--bg); color: var(--text); }
+.chat-top .back .bk-ico { display: flex; align-items: center; line-height: 1; }
+.chat-top .back .bk-ico svg { width: 16px; height: 16px; display: block; }
+.chat-top .ct-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; }
+.chat-top .ct-name { min-width: 0; }
+.chat-top .ct-name b { font-size: 16px; font-weight: 600; display: block;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-top .ct-name span { font-size: 11.5px; color: var(--text3); }
+.chat-top .ct-home {
+  flex: none; font-size: 12.5px; font-weight: 600; color: var(--primary-700);
+  border: 1px solid var(--border); border-radius: var(--r-sm); padding: 5px 10px;
+  background: var(--surface); transition: all var(--ease);
+}
+.chat-top .ct-home:hover { border-color: var(--primary); background: var(--primary-50); }
+
+/* 商品上下文条 */
+.chat-ctx {
+  flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 14px;
+  background: var(--primary-50); border-bottom: 1px solid var(--border);
+}
+.chat-ctx .ctx-ico { font-size: 20px; flex: none; }
+.chat-ctx .ctx-txt { flex: 1; min-width: 0; }
+.chat-ctx .ctx-txt b { display: block; font-size: 13px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-ctx .ctx-txt span { font-size: 11.5px; color: var(--text2); }
+.chat-ctx .ctx-price { font-weight: 600; color: var(--accent); flex: none; font-variant-numeric: tabular-nums; }
+.chat-ctx .btn { flex: none; }
+
+/* 消息滚动区 */
+.chat-body { flex: 1; overflow-y: auto; padding: 14px 14px 6px; }
+.chat-time { text-align: center; margin: 14px 0 12px; }
+.chat-time span { font-size: 11.5px; color: var(--text3); background: var(--sunken);
+  padding: 3px 10px; border-radius: var(--r-pill); }
+.chat-tip { text-align: center; margin: 4px 0 14px; }
+.chat-tip span { font-size: 11.5px; color: var(--text3); border: 1px dashed var(--border);
+  padding: 5px 12px; display: inline-block; line-height: 1.5; border-radius: 8px; }
+
+.mrow { display: flex; gap: 9px; margin-bottom: 14px; align-items: flex-start; }
+.mrow .avatar { margin-top: 2px; }
+.mrow .mcol { max-width: 74%; display: flex; flex-direction: column; gap: 4px; }
+.mrow.me { flex-direction: row-reverse; }
+.mrow.me .mcol { align-items: flex-end; }
+.mrow .bubble {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 4px 16px 16px 16px; padding: 9px 13px; font-size: 15px; line-height: 1.55;
+  word-break: break-word; white-space: pre-wrap;
+}
+.mrow.me .bubble { background: var(--primary); border-color: var(--primary); color: #fff;
+  border-radius: 16px 4px 16px 16px; }
+.mrow .at { font-size: 10.5px; color: var(--text3); padding: 0 2px; }
+
+/* 议价卡 */
+.bargain-card { background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card);
+  padding: 12px 14px; width: 100%; }
+.bargain-card .bc-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text3); }
+.bargain-card .bc-head svg { width: 15px; height: 15px; flex: none; }
+.bargain-card .bc-price { font-size: 23px; margin: 7px 0 2px; }
+.bargain-card .bc-text { font-size: 14px; color: var(--text2); }
+.bargain-card .bc-note { font-size: 11.5px; color: var(--text3); margin-top: 9px;
+  border-top: 1px dashed var(--border); padding-top: 9px; line-height: 1.5; }
+.bargain-card .bc-acts { display: flex; gap: 8px; margin-top: 11px; }
+
+/* 表情行 */
+.emoji-row {
+  display: flex; gap: 2px; padding: 6px 12px; overflow-x: auto;
+  background: var(--sunken); border-top: 1px solid var(--divider); scrollbar-width: none;
+}
+.emoji-row::-webkit-scrollbar { display: none; }
+.emoji-row button {
+  flex: none; width: 34px; height: 34px; font-size: 19px; line-height: 1;
+  border-radius: 8px; transition: background var(--ease);
+}
+.emoji-row button:hover { background: var(--surface); }
+/* 关键：hidden 属性必须能压过上面的 display:flex，否则表情行常驻占位（真 bug） */
+.emoji-row[hidden] { display: none; }
+
+/* 底部输入条 */
+.chat-dock { flex: none; background: var(--surface); border-top: 1px solid var(--border); }
+.chat-toolbar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+}
+.chat-toolbar .tb-ico {
+  width: 34px; height: 34px; flex: none; display: flex; align-items: center; justify-content: center;
+  font-size: 18px; color: var(--text2); border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); transition: all var(--ease);
+}
+.chat-toolbar .tb-ico:hover { border-color: var(--primary); color: var(--primary); }
+.chat-toolbar input {
+  flex: 1; min-width: 0; height: 38px; border: 1px solid var(--border); border-radius: 19px;
+  padding: 0 15px; outline: none; background: var(--bg);
+}
+.chat-toolbar input:focus { border-color: var(--primary); background: var(--surface); }
+.chat-toolbar .send { flex: none; height: 38px; padding: 0 18px; border-radius: 19px;
+  background: var(--primary); color: #fff; font-weight: 600; font-size: 14px;
+  box-shadow: 0 2px 8px rgba(18, 166, 122, .25); }
+.chat-toolbar .send:disabled { background: var(--sunken); color: var(--disabled); box-shadow: none; }
+
+/* 议价轮次窄条 */
+.chat-foot {
+  display: flex; gap: 10px; align-items: center;
+  background: var(--sunken); border-top: 1px solid var(--divider);
+  padding: 6px 14px; font-size: 12px; color: var(--text2);
+}
+.chat-foot .rounds { font-weight: 600; color: var(--text); flex: none; font-variant-numeric: tabular-nums; }
+.chat-foot .hint { flex: 1; margin: 0; font-size: 11.5px; color: var(--text3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-foot .btn { flex: none; }
+
+/* ============================================================

@@ -730,5 +730,389 @@
   }
 
   /* ============================================================
+   * 六、首页商品流（P03）—— 首页优先给商品，社区只做辅助入口（铁律①）
+   *
+   * 卡片是 F1「热卖卡」（cave 2026-10-14 定）：图 1:1 主导、价格比标题大、
+   * 热度（浏览/想要）进卡、卖家头像＋信誉垫底、hover 浮出「想要/聊一聊」。
+   * 依据：闲鱼商品卡解剖 ＋ 电商网格规范（见 artifacts/style-demo/index-feed.html）。
+   * 角标只做有数据依据的：0 元送（价格=0 推得）与状态角标；
+   * 「新上/急出」需要后端字段，不硬造。
+   * ============================================================ */
+  /* ---------- v1 首页桌面区块（设计稿：hero／悬浮卡舞台／品类入口卡／信任条／页脚） ----------
+     数据口径：hero 统计只用真实计数；设计稿里编的数字（4,286 件、0.4% 纠纷率）一律不搬。
+     这些区块只在桌面展示（CSS <720px 隐藏），手机首页保持「分类页签＋商品流」的紧凑形态。 */
+  var CAT_COPY = {
+    "CAT-BOOK": { ic: "📘", p: "按课程与专业找教材和笔记，毕业清书、开学找书都在这。" },
+    "CAT-DORM": { ic: "🪑", p: "桌子、小冰箱、收纳、自行车——本栋楼自提最划算。" },
+    "CAT-DIGI": { ic: "🎧", p: "手机、平板、耳机。当面验机再付款，卖家跑不了。" }
+  };
+
+  function v1Hero(stats, hot) {
+    var tags = [];
+    S.categories.forEach(function (c) {
+      (c.tags || []).forEach(function (t) { if (tags.indexOf(t) < 0 && tags.length < 6) tags.push(t); });
+    });
+    var stage;
+    if (hot && hot.length) {
+      var slots = [["fc1", ""], ["fc2", "最多人浏览"], ["fc3", ""]];
+      stage = '<div class="stage">' + hot.slice(0, 3).map(function (g, i) {
+        var sl = slots[i];
+        return '<div class="fcard ' + sl[0] + '" data-nav="#/goods/' + esc(g.id) + '">' +
+          (sl[1] ? '<span class="badge">' + sl[1] + "</span>" : "") +
+          '<div class="fimg">' + imgbox(g.cover, "", g.images) + "</div>" +
+          '<div class="fbody"><h4>' + esc(g.title) + "</h4>" +
+          '<div class="fp"><b>' + money(g.priceText) + "</b></div>" +
+          '<span class="fcap">' + esc(g.campus) + " · 校内面交</span></div></div>";
+      }).join("") + "</div>";
+    } else {
+      stage = '<div class="stage"></div>';
+    }
+    return '<div class="vwrap"><section class="hero">' +
+      "<div>" +
+      '<span class="pill"><span class="ic">🛡</span>仅限本校同学 · 学号实名认证</span>' +
+      "<h1>学长学姐的好东西<br><em>半价</em>归你</h1>" +
+      '<p class="hero-sub">教材、宿舍大件、数码好物——校园里流通最多的三样东西。<b>同校面交，下楼就能拿</b>，不用等快递。</p>' +
+      '<div class="hero-tags"><span class="lbl">热门关键词</span>' +
+      tags.map(function (t) { return '<span class="ht" data-home-q="' + esc(t) + '">' + esc(t) + "</span>"; }).join("") +
+      "</div>" +
+      '<div class="hero-stats">' +
+      "<div><b>" + stats.onsale + "<i>件</i></b><span>在售好物</span></div>" +
+      "<div><b>" + stats.wants + "<i>条</i></b><span>求购中</span></div>" +
+      "<div><b>" + S.categories.length + "<i>类</i></b><span>商品分类</span></div>" +
+      "<div><b>2<i>个</i></b><span>校区互通</span></div>" +
+      "</div></div>" + stage + "</section></div>";
+  }
+
+  function v1Cats() {
+    return '<div class="vwrap"><div class="sec-head"><div><h2>你想找什么</h2>' +
+      "<p>三大品类随你挑，点开就是这一类的全部在卖。</p></div></div>" +
+      '<div class="vcats">' + S.categories.map(function (c) {
+        var cp = CAT_COPY[c.id] || { ic: "📦", p: c.name + "类目下的好物。" };
+        var catKey = String(c.id).replace("CAT-", "").toLowerCase();
+        return '<div class="vcat" data-cat="' + esc(c.id) + '">' +
+          '<div class="vcat-art has-img"><img src="/img/cats/' + esc(catKey) +
+          '.jpg" alt="' + esc(c.name) + '专区" loading="lazy"></div>' +
+          '<div class="vcat-body"><h3>' + esc(c.name) + '<span class="go">→</span></h3>' +
+          "<p>" + cp.p + "</p>" +
+          '<div class="vcat-tags">' + (c.tags || []).map(function (t) {
+            return '<span data-home-tag="' + esc(t) + '" data-tag-cat="' + esc(c.id) + '">' + esc(t) + "</span>";
+          }).join("") +
+          "</div></div></div>";
+      }).join("") +
+        "</div></div>";
+  }
+
+  /* 信任条：四条全部对应真实业务规则，不写做不到的承诺（Q01 资金流是模拟，就明说模拟） */
+  function v1Trust() {
+    var items = [
+      ["🛡", "学号实名", "认证后才能发布与私聊，校外人员进不来（BR01）"],
+      ["📍", "同校面交", "只做校内当面交易，不跑腿不快递（BR04）"],
+      ["⭐", "信誉分", "每单互评累积，分数在卖家主页公开可见"],
+      ["🤝", "托管资金（模拟）", "收款走平台模拟托管，货款当面两清"]
+    ];
+    return '<div class="vwrap"><div class="vtrust">' + items.map(function (t) {
+      return '<div class="t"><div class="vt-ic">' + t[0] + "</div><div><h4>" + t[1] + "</h4><p>" + t[2] + "</p></div></div>";
+    }).join("") + "</div></div>";
+  }
+
+  function v1Foot() {
+    return '<footer class="vfoot"><div class="vwrap vfoot-in">' +
+      "<p>同窗集 · 校园好物流转 &nbsp;|&nbsp; 仅限本校学号认证用户交易 &nbsp;|&nbsp; 数据来自服务端真实接口</p>" +
+      '<nav><span data-act="show-agreement">交易规则</span><span data-act="show-meetmap">面交点地图</span>' +
+      '<span data-act="show-report">举报与申诉</span><span data-act="show-contact">联系我们</span></nav></div></footer>';
+  }
+
+  /* ---------- 首页筛选区（分类 / 标签 / 排序 / 关键词 / 结果计数） ----------
+     一条筛选带把「我在看什么、筛到了什么」说清楚：
+     分类走 data-cat（与顶部页签同一个状态），标签走后端 tag 参数，
+     排序只有后端真的支持的四种，不摆做不到的选项。 */
+  function allTags() {
+    var out = [];
+    S.categories.forEach(function (c) {
+      (c.tags || []).forEach(function (t) {
+        if (out.indexOf(t) < 0) out.push(t);
+      });
+    });
+    return out;
+  }
+
+  function homeFilterBar(total) {
+    var cat = ui.homeCat;
+    var q = (ui.homeQ || "").trim();
+    var catObj = S.categories.filter(function (c) { return c.id === cat; })[0];
+    var tagPool = cat === "all" ? allTags() : (catObj ? (catObj.tags || []) : []);
+    if (ui.homeTag && tagPool.indexOf(ui.homeTag) < 0) tagPool = [ui.homeTag].concat(tagPool);
+
+    var chips = '<button class="fb-chip' + (cat === "all" ? " on" : "") + '" data-cat="all">全部</button>' +
+      S.categories.map(function (c) {
+        return '<button class="fb-chip' + (cat === c.id ? " on" : "") + '" data-cat="' + esc(c.id) + '">' +
+          esc(c.name) + "</button>";
+      }).join("");
+
+    var tagChips = tagPool.length && (cat !== "all" || ui.homeTag)
+      ? '<div class="fb-tags"><span class="fb-label">标签</span>' +
+        tagPool.map(function (t) {
+          return '<button class="fb-tag' + (ui.homeTag === t ? " on" : "") + '" data-home-tag="' +
+            esc(t) + '">' + esc(t) + "</button>";
+        }).join("") +
+        (ui.homeTag ? '<button class="fb-tag fb-tag-off" data-home-tag="">不限</button>' : "") +
+        "</div>"
+      : "";
+
+    var sorts = [["latest", "最新"], ["hot", "最多想要"], ["priceAsc", "价格 ↑"], ["priceDesc", "价格 ↓"]];
+    var sortHtml = '<div class="fb-sort">' + sorts.map(function (s) {
+      var on = (ui.homeSort || "latest") === s[0];
+      return '<button class="' + (on ? "on" : "") + '" data-sort="' + s[0] + '">' + s[1] + "</button>";
+    }).join("") + "</div>";
+
+    /* 当前筛选已经由分类 chip / 标签 chip / 排序按钮 / 搜索框自己表达，
+       这里只留结果数与「清除」；再重复一遍文字会把这一行挤成两行。 */
+    var hasFilter = cat !== "all" || !!ui.homeTag || !!q || (ui.homeSort || "latest") !== "latest";
+
+    return '<div class="filterbar" id="home-filter"><div class="fb-in">' +
+      '<div class="fb-top">' +
+        '<div class="fb-search">' + ICONS.search +
+          '<input id="filter-q" placeholder="搜教材、数码、宿舍大件…" value="' + esc(q) + '" aria-label="搜索商品">' +
+          '<button data-act="home-search">搜索</button></div>' +
+      "</div>" +
+      '<div class="fb-cats">' + chips + "</div>" +
+      tagChips +
+      '<div class="fb-foot">' + sortHtml +
+        '<div class="fb-meta"><span>共 <b>' + (total == null ? "—" : total) + "</b> 件</span>" +
+          (hasFilter
+            ? '<button class="fb-clear" data-act="clear-filters" title="清除筛选">清除</button>'
+            : "") +
+        "</div>" +
+      "</div></div></div>";
+  }
+
+  /* 首屏骨架：与商品卡同版式，别让筛选带下面空一块 */
+  function feedSkeleton() {
+    var cards = "";
+    for (var i = 0; i < 8; i++) {
+      cards += '<div class="gcard skel" aria-hidden="true"><div class="sk-img"></div>' +
+        '<div class="sk-body"><span class="sk-line w70"></span><span class="sk-line w40"></span>' +
+        '<span class="sk-line w55"></span></div></div>';
+    }
+    return '<div class="grid">' + cards + "</div>";
+  }
+
+  /* ============================================================
+   * 六、首页商品流（P03）—— 首页优先给商品，社区只做辅助入口（铁律①）
+   * ============================================================ */
+  /* 首页商品卡：render 与「加载更多」共用同一份结构，避免追加的卡片和首屏长得不一样 */
+  function homeCard(g) {
+    /* 角标：0 元送 > 状态角标，一卡只出一个 */
+    var badge = g.price === 0 && g.status === "onSale"
+      ? '<span class="cover-bdg free">0 元送</span>'
+      : (g.status !== "onSale"
+        ? '<span class="cover-bdg st ' + esc(g.status) + '">' + esc(g.statusLabel) + "</span>"
+        : "");
+    var rep = g.sellerRep == null ? "新同学" : "信誉 " + g.sellerRep;
+    return '<div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' +
+      '<div class="gcover">' + badge +
+        '<button class="glove" data-fav="' + esc(g.id) + '" aria-label="收藏">' + ICONS.heart + "</button>" +
+        imgbox(g.cover, "", g.images) + "</div>" +
+      '<div class="info">' +
+        '<div class="t">' + esc(g.title) + "</div>" +
+        '<div class="prow"><span class="p price">' + money(g.priceText) + '</span>' +
+          '<span class="ptag">' + esc(g.tag || "") + "</span></div>" +
+        '<div class="heat"><span>👁 ' + g.views + " 浏览</span><span>♡ " + g.asks + " 人想要</span></div>" +
+        '<div class="seller-line">' + avatarHtml(g.sellerName, g.sellerId, "sm") +
+          '<span class="nm">' + esc(g.sellerName) + '</span><span class="rep">' + rep + "</span></div>" +
+      "</div>" +
+      '<div class="quick"><button data-fav="' + esc(g.id) + '">♡ 想要</button>' +
+        '<button data-chat-goods="' + esc(g.id) + '">💬 聊一聊</button></div>' +
+      "</div>";
+  }
+
+  function feedBottom(loaded, total) {
+    if (loaded < total) {
+      return '<div class="endhint"><button class="btn ghost" data-act="home-more">加载更多（还有 ' +
+        (total - loaded) + " 件）</button></div>";
+    }
+    return '<div class="endhint">已显示全部 ' + total + " 件</div>";
+  }
+
+  /** 加载下一页：只换 #home-feed 的内容，不重绘整页，滚动位置不跳 */
+  function loadMoreHome() {
+    if (!ui.homeQuery) return;
+    var btn = document.querySelector('[data-act="home-more"]');
+    if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
+
+    var query = ui.homeQuery;
+    var keyNow = (query.cat || "") + "|" + (query.tag || "") + "|" + (query.q || "") + "|" + query.sort;
+    api.goods.list({
+      cat: query.cat, tag: query.tag, q: query.q, sort: query.sort,
+      status: "onSale,reserved,needPhoto", page: (ui.homePage || 1) + 1, size: 20
+    }).then(function (page) {
+      // 请求期间用户换了筛选/排序：这批结果作废，别续到新列表后面
+      if (ui.homeKey !== keyNow) return;
+      var seen = {};
+      ui.homeItems.forEach(function (g) { seen[g.id] = 1; });
+      (page.items || []).forEach(function (g) { if (!seen[g.id]) ui.homeItems.push(g); });
+      ui.homePage = page.page || ((ui.homePage || 1) + 1);
+      ui.homeTotal = page.total == null ? ui.homeTotal : page.total;
+
+      var box = document.getElementById("home-feed");
+      if (box) {
+        box.innerHTML = '<div class="grid">' + ui.homeItems.map(homeCard).join("") + "</div>" +
+          feedBottom(ui.homeItems.length, ui.homeTotal);
+      }
+    }).catch(function (e) {
+      if (btn) { btn.disabled = false; btn.textContent = "加载更多"; }
+      fail(e, "加载更多失败");
+    });
+  }
+
+  function viewHome() {
+    var token = ++renderToken;
+    var cat = ui.homeCat;
+    var q = (ui.homeQ || "").trim();
+    /* 筛选态（分类/标签/关键词）把营销区块收起来：筛选带和商品直接顶到导航下面，
+       否则桌面端 hero 太高，点分类后首屏看起来毫无变化。 */
+    /* 筛选组合变了就把「已加载」清空，否则加载更多会把上一个筛选的商品续进来 */
+    /* 与 loadMoreHome 里的 keyNow 用同一套规范化：分类 "all" 视同空 */
+    var feedKey = (cat === "all" ? "" : cat) + "|" + (ui.homeTag || "") + "|" + q + "|" + (ui.homeSort || "latest");
+    if (ui.homeKey !== feedKey) {
+      ui.homeKey = feedKey;
+      ui.homeItems = [];
+      ui.homePage = 0;
+      ui.homeTotal = 0;
+    }
+
+    var compact = cat !== "all" || !!ui.homeTag || !!q;
+    var wasCompact = ui.lastCompact;
+    if (compact && !wasCompact) ui.scrollFeed = true;
+    if (!compact && wasCompact) ui.scrollFeed = false;   // 回到首页视图时直接回顶，不留在半截
+    ui.lastCompact = compact;
+    /* 搜索时输入框会被整页重渲染冲掉，记下要还焦点（不打断打字） */
+    var keepFocus = !!ui.homeFocus;
+    function paint(html) {
+      shell(html, { home: true });   // 首页顶栏带搜索框（v1 桌面导航）
+      /* 桌面首页 hero 很高：点分类/排序后如果什么都不滚，用户会以为按钮没反应。
+         离开筛选态（回到全部/清空搜索）时直接回顶。 */
+      if (!compact && wasCompact) {
+        ui.scrollFeed = false;
+        window.scrollTo(0, 0);
+      } else if (ui.scrollFeed) {
+        ui.scrollFeed = false;
+        var fb = document.getElementById("home-filter");
+        if (fb) {
+          var top = fb.getBoundingClientRect().top + window.scrollY -
+            (window.innerWidth >= 720 ? 118 : 66);
+          if (window.scrollY < top - 40) window.scrollTo(0, Math.max(0, top));
+        }
+      }
+      if (!keepFocus) return;
+      var caret = ui.homeCaret;
+      ui.homeCaret = null;
+      var boxes = document.querySelectorAll("#home-q, #filter-q");
+      for (var i = 0; i < boxes.length; i++) {
+        if (!boxes[i].offsetParent) continue;
+        boxes[i].focus();
+        var len = boxes[i].value.length;
+        var a = caret && caret[0] != null ? Math.min(caret[0], len) : len;
+        var b = caret && caret[1] != null ? Math.min(caret[1], len) : len;
+        try { boxes[i].setSelectionRange(a, b); } catch (e2) {}
+        break;
+      }
+    }
+
+    var notices = S.meView && S.meView.unreadNotices
+      ? '<div class="notice"><span class="n-ico">🔒</span><p>' +
+        S.meView.notices.filter(function (n) { return !n.read; })
+          .map(function (n) { return esc(n.text); }).join('<span class="sep">·</span>') + "</p></div>"
+      : "";
+
+    function v1Sections() {
+      return v1Hero(S.v1stats || { onsale: "—", wants: "—" }, S.v1hot) + v1Cats() + v1Trust();
+    }
+    function v1Block() {
+      return compact ? "" : v1Sections();
+    }
+
+    /* v1 桌面区块：先按缓存画（首屏不等请求），数据到齐后由 render() 重排 */
+    paint(v1Block() + homeFilterBar(null) + notices + feedSkeleton());
+
+    /* 真实计数与热门三件：在售总数（status=onSale 的 total）、求购条数、按热度前三。
+       hero 统计没有一条是编的：在售/求购来自接口，分类数来自元数据。 */
+    var lastPage = null;
+    var statsP = Promise.all([
+      api.goods.list({ status: "onSale", page: 1, size: 3, sort: "hot" }),
+      api.wants().catch(function () { return []; })
+    ]).then(function (rs) {
+      S.v1stats = { onsale: rs[0].total, wants: (rs[1] || []).length };
+      S.v1hot = rs[0].items || [];
+      return true;
+    });
+
+    function render(page) {
+      var items = ui.homeItems && ui.homeItems.length ? ui.homeItems : (page.items || []);
+      var grid = items.map(homeCard).join("");
+
+      var inner;
+      if (items.length) {
+        inner = '<div id="home-feed"><div class="grid">' + grid + "</div>" +
+          feedBottom(items.length, page.total) + "</div>";
+      } else if (q) {
+        inner = blockEmpty("🔍", '没有找到「' + q + '」相关的商品',
+          "换个关键词试试，或者点发布把你要卖的挂上来",
+          '<button class="btn ghost sm" data-act="clear-q">清除搜索</button>');
+      } else if (ui.homeTag) {
+        inner = blockEmpty("🏷️", '没有「' + ui.homeTag + '」标签的商品',
+          "换个标签，或回到全部看看别的同学在卖什么",
+          '<button class="btn ghost sm" data-act="clear-filters">清除筛选</button>');
+      } else if (cat !== "all") {
+        inner = blockEmpty("📦", "这个分类还没有商品",
+          "换个分类看看，或者你来发第一件（发布时可传实拍图，不传走 72 小时待补图）",
+          '<button class="btn ghost sm" data-act="clear-filters">看全部商品</button>');
+      } else {
+        inner = blockEmpty("📦", "还没有商品", "第一件闲置等你来挂上来",
+          '<button class="btn ghost sm" data-nav="#/publish">去发布</button>');
+      }
+
+      var sortName = ui.homeSort === "hot" ? "最多人想要"
+        : ui.homeSort === "priceAsc" ? "价格从低到高"
+        : ui.homeSort === "priceDesc" ? "价格从高到低" : "最新发布";
+      var secHead = '<div class="vwrap"><div class="sec-head"><div><h2>' + sortName + "</h2>" +
+        "<p>本校同学发布的商品 · 共 " + page.total + " 件</p></div></div></div>";
+
+      paint(v1Block() + (compact ? "" : secHead) + homeFilterBar(page.total) +
+        notices + inner + v1Foot());
+    }
+
+    /* 统计到得比主列表晚时，若页面已渲染且用户没在输入框里打字，就补一次重排 */
+    statsP.then(function () {
+      if (token !== renderToken || !lastPage) return;
+      var box = document.querySelector("#home-q, #filter-q");
+      if (keepFocus && box && document.activeElement === box) return;
+      render(lastPage);
+    });
+
+    api.goods.list({
+        cat: cat === "all" ? null : cat,
+        tag: ui.homeTag || null,
+        q: q || null,
+        sort: ui.homeSort || "latest",
+        status: "onSale,reserved,needPhoto", page: 1, size: 20
+      })
+      .then(function (page) {
+        if (token !== renderToken) return;
+        lastPage = page;
+        ui.homeItems = page.items || [];
+        ui.homePage = page.page || 1;
+        ui.homeTotal = page.total || 0;
+        ui.homeQuery = { cat: cat === "all" ? null : cat, tag: ui.homeTag || null,
+                         q: q || null, sort: ui.homeSort || "latest" };
+        render(page);
+      })
+      .catch(function (e) {
+        if (token !== renderToken) return;
+        paint(v1Block() + homeFilterBar(null) + notices + blockError(e));
+      });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
