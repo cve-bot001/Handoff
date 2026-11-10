@@ -1114,5 +1114,127 @@
   }
 
   /* ============================================================
+   * 七、商品详情（P06）
+   * ============================================================ */
+  /** 子页面面包屑：返回 ＋ 首页 / 分类 / 当前页（桌面端显示） */
+  function crumbBarHtml(catId, catName, cur) {
+    return '<button class="cb-back" data-nav="' + esc(parentOf(location.hash)) + '" aria-label="返回上一页">'
+      + ICONS.back + " 返回</button>" +
+      '<a class="cb-link" data-nav="#/home">首页</a>' +
+      (catId && catName
+        ? '<span class="cb-sep">/</span><a class="cb-link" data-cat="' + esc(catId) + '">' + esc(catName) + "</a>"
+        : "") +
+      '<span class="cb-sep">/</span><span class="cb-cur">' + esc(cur || "") + "</span>";
+  }
+
+  /** 通用面包屑：没有自定义 crumb 的二级页也保证有「返回 + 首页」两条路（仅桌面显示） */
+  function autoCrumb(cur) {
+    return '<button class="cb-back" data-nav="' + esc(parentOf(location.hash)) + '" aria-label="返回上一页">' +
+      ICONS.back + " 返回</button>" +
+      '<a class="cb-link" href="javascript:;" data-nav="#/home" data-home-reset>首页</a>' +
+      '<span class="cb-sep">/</span><span class="cb-cur">' + esc(cur || "") + "</span>";
+  }
+
+  function viewDetail(id) {
+    var token = ++renderToken;
+    shell(blockLoading("正在打开商品…"), { title: "商品详情", noTab: true, search: false });
+
+    api.goods.detail(id).then(function (d) {
+      if (token !== renderToken) return;
+      var g = d.card;
+      var s = d.seller || {};
+      var own = g.mine;
+
+      /* 状态横幅：每种状态都要说清「现在能不能买、该干什么」 */
+      var banner = "";
+      if (d.activeHint) {
+        var cls = g.status === "needPhoto" ? "danger" : (g.status === "reserved" ? "warn" : "info");
+        banner = '<div class="banner ' + cls + '"><span>!</span><span><b>交易进行中</b>' + esc(d.activeHint) + "</span></div>";
+      } else if (g.status === "needPhoto") {
+        banner = '<div class="banner danger"><span>!</span><span><b>待补图</b>发布后 72 小时内未补实物图将自动下架（BR07）。</span></div>';
+      } else if (g.status === "soldOut") {
+        banner = '<div class="banner neutral"><span>·</span><span><b>已售出</b>看看卖家的其他在售商品吧。</span></div>';
+      } else if (g.status === "offShelf") {
+        banner = '<div class="banner neutral"><span>·</span><span><b>已下架</b>这件商品暂时不卖了。</span></div>';
+      }
+
+      var kv = (d.spec || []).map(function (sp) {
+        return "<div>" + esc(sp.label) + "</div><div>" + esc(sp.value || "—") + "</div>";
+      }).join("") || '<div>暂无</div><div>—</div>';
+
+      var actions;
+      if (own) {
+        actions = (g.status === "onSale" || g.status === "reserved" || g.status === "needPhoto"
+            ? '<button class="btn ghost" data-act="goods-off" data-id="' + esc(g.id) + '">下架</button>'
+            : '<button class="btn ghost" data-act="goods-on" data-id="' + esc(g.id) + '">重新上架</button>') +
+          '<button class="btn fill" data-act="mine-share">去我的发布管理</button>';
+      } else {
+        var favBtn = '<button class="icon-act" data-act="fav" data-id="' + esc(g.id) + '">' + ICONS.heart +
+          "<span>" + (d.favorited ? "已收藏" : "收藏") + "</span></button>";
+        var chatBtn = '<button class="btn ghost" data-act="chat" data-id="' + esc(g.id) + '">' + ICONS.chat + "聊一聊</button>";
+        if (g.status === "onSale") {
+          actions = favBtn + chatBtn + '<button class="btn fill" data-act="buy" data-id="' + esc(g.id) + '">立即购买</button>';
+        } else {
+          actions = favBtn + chatBtn + '<button class="btn fill" disabled>' + esc(g.statusLabel) + "，暂不可拍</button>";
+        }
+        actions += '<button class="tb-btn" data-report="goods" data-rid="' + esc(g.id) + '">举报</button>';
+      }
+
+      /* 图集：主图 ＋ 缩略条。
+         原来是两张 4:3 大图竖着叠（桌面上一列 700px 高，右栏只有 500），
+         左边空、右边挤，页面重心整个歪掉；现在主图 1:1（手机 4:3），
+         卖家传的第二张缩成 76px 的缩略图，跟在主图下面。 */
+      var hasImgs = g.images && g.images.length;
+      /* 缩略条只在真有第二张时出现：一张图配一个「＋」空槽看着像是没传完 */
+      var thumbs = "";
+      if (hasImgs && g.images.length > 1) {
+        thumbs = imgbox(g.cover, "g-thumb", [g.images[1]]) +
+          '<div class="imgbox g-slot g-thumb" title="想看细节可私聊卖家要图">' +
+            '<span class="g-slot-ico">＋</span></div>';
+      }
+      var gNote = !hasImgs
+        ? '<div class="g-note">卖家还未上传实物图，可先私聊要求补拍；72 小时内不补将自动下架（BR07）</div>'
+        : (g.images.length < 2 ? '<div class="g-note">卖家只传了一张，想看细节可以私聊要图。</div>' : "");
+
+      shell(
+        '<div class="detail-cols">' +
+        '<div class="d-media">' +
+        '<div class="gallery">' +
+        imgbox(g.cover, "g-main", hasImgs ? [g.images[0]] : null) +
+        (thumbs ? '<div class="g-thumbs">' + thumbs + "</div>" : "") +
+        "</div>" + gNote +
+        "</div>" +
+        '<div class="d-info">' + banner +
+        '<div class="d-title">' + esc(g.title) + "</div>" +
+        '<div class="d-price-row"><span class="price">' + money(g.priceText) + "</span>" +
+        statusTag(g.status, g.statusLabel) + "</div>" +
+        /* 桌面上操作按钮就在价格下面（买之前先看到价，再看得到「立即购买」）；
+           手机上它仍然是贴底那条 bar */
+        '<div class="d-actions"></div>' +
+        '<div class="d-desc">' + esc(d.description || "（卖家没写描述）") + "</div>" +
+        '<div class="sect">分类参数</div><div class="card" style="padding:4px 14px"><div class="kv">' + kv + "</div></div>" +
+        '<div class="d-stats">' + g.views + " 浏览 · " + g.asks + " 人想要 · 发布于 " + esc((d.createdAt || "").slice(5, 10)) + "</div>" +
+        '<div class="seller card" data-nav="#/seller/' + esc(s.id) + '">' +
+        avatarHtml(s.nickname, s.id) +
+        '<div class="who"><b>' + esc(s.nickname) + '</b><div class="sub">' + repBadge(s) + "</div>" +
+        '<div class="sub">' + esc(s.campus) + " · " + esc(s.verify || "") + "</div></div>" +
+        '<span class="arrow">›</span></div>' +
+        '<div class="hint" style="margin-top:12px">' + esc(d.escrowText || "") + "</div>" +
+        "</div></div>",
+        { title: "商品详情", noTab: true, search: false, crumb: crumbBarHtml(g.cat, g.catName, g.title) });
+
+      var bar = document.createElement("div");
+      bar.className = "actionbar";
+      bar.innerHTML = actions;
+      var host = document.querySelector(".d-actions");
+      (host || app).appendChild(bar);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e, "retry-detail"), { title: "商品详情", noTab: true, search: false });
+      app.dataset.retryId = id;
+    });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
