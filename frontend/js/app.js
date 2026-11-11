@@ -1236,5 +1236,111 @@
   }
 
   /* ============================================================
+   * 八、模拟收银台（P19）
+   *   先确认面交信息 → 生成订单（待付款）→ 选通道 → 支付（可失败，失败给请求号可重试）
+   * ============================================================ */
+  function openPay(goods, order) {
+    var mask = el('<div class="modal-mask"></div>');
+    var method = "campus";
+    var chosen = null;
+
+    function body() {
+      if (!order) {
+        return "<h3>确认面交信息</h3>" +
+          '<div class="m-sub">下单即锁定这件商品（Q06：一件商品同时只有一笔有效订单）</div>' +
+          '<div class="field" data-f="meet"><label>面交地点与时间</label>' +
+          '<input id="pay-meet" maxlength="40" value="图书馆一楼大厅 · 19:00"><div class="emsg"></div></div>' +
+          '<button class="btn fill" style="width:100%" data-go="create">生成订单并去支付</button>' +
+          '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">取消</button></div>';
+      }
+      return "<h3>模拟收银台</h3>" +
+        '<div class="m-sub">金额 <b class="price" style="font-size:18px">' + money(order.amountText) +
+        "</b>（模拟 · 不发生真实扣款，BR14）</div>" +
+        ["校园卡模拟通道", "微信（模拟）", "支付宝（模拟）"].map(function (p, i) {
+          var v = ["campus", "wechat", "alipay"][i];
+          return '<div class="pay-opt' + (method === v ? " on" : "") + '" data-pay="' + v + '"><span class="radio"></span>' + p + "</div>";
+        }).join("") +
+        '<button class="btn fill" style="width:100%;margin-top:8px" data-go="pay">确认支付</button>' +
+        '<div style="text-align:center;margin-top:12px"><a href="javascript:;" data-go="pay-fail">模拟支付失败（演示用，Q09）</a></div>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>';
+    }
+    function render(html) { mask.innerHTML = '<div class="modal">' + html + "</div>"; }
+
+    function paying(text) {
+      render('<div class="pay-result"><div class="big">⏳</div><div class="t">' + text + "</div>" +
+        '<div class="s">正在请求模拟通道，请稍候</div></div>');
+    }
+    function ok(r) {
+      render('<div class="pay-result"><div class="big">✅</div><div class="t">模拟支付成功</div>' +
+        '<div class="s">' + esc(r.requestNo || order.id) + " · " + money(order.amountText) +
+        " 已托管（模拟）<br>面交双方确认后才会划转给卖家（BR09/BR15）</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="close">查看订单</button>');
+    }
+    function bad(r) {
+      // 失败是有回执的失败：请求号 + 原因 + 出路，而不是一句「操作失败」（Q09）
+      render('<div class="pay-result"><div class="big">⚠️</div><div class="t">模拟支付失败</div>' +
+        '<div class="s">订单没有创建失败，资金未变动，可以直接重试</div></div>' +
+        '<div class="err-detail">错误码 402 PAY_FAILED ｜ 请求号 ' + esc(r.requestNo || "—") + "<br>" +
+        esc(r.failReason || "支付通道返回失败") + "<br>" + esc(r.hint || "") + "</div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="pay">重试</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>');
+    }
+    function netFail(msg) {
+      render('<div class="pay-result"><div class="big">⚠️</div><div class="t">支付没有完成</div>' +
+        '<div class="s">' + esc(msg) + "</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="pay">重试</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>');
+    }
+
+    function createOrder() {
+      var meet = (document.getElementById("pay-meet").value || "").trim();
+      if (!meet) { toast("请填面交地点与时间"); return; }
+      paying("正在生成订单…");
+      api.orders.create(goods.id, meet).then(function (o) {
+        order = o;
+        render(body());
+      }).catch(function (e) {
+        // 409 = 已有在途订单 / 商品状态不允许；把后端那句话原样说清楚
+        render('<div class="pay-result"><div class="big">⚠️</div><div class="t">无法下单</div>' +
+          '<div class="s">' + esc(e.message) + "</div></div>" +
+          '<div style="text-align:center;margin-top:16px"><button class="tb-btn" data-x="close">知道了</button></div>');
+      });
+    }
+
+    function doPay(forceFail) {
+      paying("支付中…");
+      api.orders.pay(order.id, forceFail ? "mock_fail" : method).then(function (r) {
+        ok(r);
+        refreshBadges();
+      }).catch(function (e) {
+        if (e.isPayFail && e.data) bad(e.data);
+        else netFail(e.message);
+      });
+    }
+
+    render(body());
+    document.body.appendChild(mask);
+
+    mask.addEventListener("click", function (ev) {
+      var opt = ev.target.closest("[data-pay]");
+      if (opt) { method = opt.getAttribute("data-pay"); render(body()); return; }
+      var go = ev.target.closest("[data-go]");
+      if (go) {
+        var a = go.getAttribute("data-go");
+        if (a === "create") createOrder();
+        else if (a === "pay") doPay(false);
+        else if (a === "pay-fail") doPay(true);
+        else if (a === "close") { mask.remove(); nav("#/order/" + order.id); }
+        return;
+      }
+      if (ev.target.closest("[data-x]")) {
+        mask.remove();
+        refreshBadges();
+        route();
+      }
+    });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
