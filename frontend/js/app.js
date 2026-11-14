@@ -1342,5 +1342,487 @@
   }
 
   /* ============================================================
+   * 九、发布（P08）——「我要卖」与「我要求购」两种模式
+   *   分类专属字段全部由 /api/meta/categories 驱动，前端不写死任何字段名，
+   *   所以「字段随分类联动」是真的联动，不是两套写死的表单切换。
+   * ============================================================ */
+  function curCat() {
+    return S.categories.filter(function (c) { return c.id === ui.pubCat; })[0] || S.categories[0];
+  }
+
+  /* 发布页页头：返回并进标题行。原来是「‹ 返回 ＋ 首页 / 发布闲置」单占一条，
+     挂在内容左上角，既和下面的 h1 重复，又比内容栏靠左，看着像贴错位置的标签。 */
+  function pubHeadHtml(title, sub, backHref, narrow) {
+    /* 箭头用描边 SVG 而不是文字「←」：文字箭头在 900 字重下依旧细，和黑描边的方钮不搭 */
+    return '<div class="pub-head' + (narrow ? " narrow" : "") + '">' +
+      '<button class="pub-back" data-nav="' + esc(backHref) + '" aria-label="返回上一页">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6m5-6-6 6 6 6" ' +
+        'fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      "</button>" +
+      '<div class="pub-ht"><h1>' + esc(title) + "</h1>" +
+        "<p>" + esc(sub) + "</p></div>" +
+      (narrow ? "" : '<span class="ph-note">填一半也不会丢</span>') +
+    "</div>";
+  }
+
+  /* 发布页草稿：切分类、换标签、切模式都会整页重绘，
+     输入必须先落到 ui.pubDraft，否则「填了一半换个标签」就白填了。 */
+  function ensureDraft(edit) {
+    if (ui.pubDraft) return ui.pubDraft;
+    var d = { title: "", price: "", pmin: "", pmax: "", desc: "", fields: {} };
+    if (edit) {
+      d.title = edit.card.title || "";
+      d.price = edit.card.price == null ? "" : String(Number(edit.card.price));
+      d.desc = edit.description || "";
+      (edit.spec || []).forEach(function (sp) { d.fields[sp.key] = sp.value; });
+    } else {
+      ui.pubImages = [null, null, null];   // 新发布：图和字一起从空白开始
+    }
+    ui.pubDraft = d;
+    return d;
+  }
+
+  /* 右侧「发布后长这样」：标题 / 价格 / 封面随输入即时变化，纯本地渲染，不提交任何东西 */
+  function paintPreview() {
+    var titleEl = document.querySelector('[data-pv="title"]');
+    if (!titleEl) return;                  // 不在发布页（或窄屏把侧栏藏了）
+    var d = ui.pubDraft || {};
+    var isSell = ui.pubMode === "sell";
+
+    var t = (d.title || "").trim();
+    titleEl.textContent = t || (isSell ? "标题会显示在这里" : "求购标题会显示在这里");
+
+    var priceEl = document.querySelector('[data-pv="price"]');
+    if (priceEl) {
+      if (isSell) {
+        var p = Number(d.price);
+        priceEl.textContent = (d.price !== "" && d.price != null && isFinite(p)) ? "¥" + p : "¥ —";
+      } else {
+        var lo = d.pmin !== "" && d.pmin != null ? "¥" + Number(d.pmin) : "";
+        var hi = d.pmax !== "" && d.pmax != null ? "¥" + Number(d.pmax) : "";
+        priceEl.textContent = (lo || hi) ? ((lo || "¥?") + " — " + (hi || "¥?")) : "价位待定";
+      }
+    }
+
+    var tagEl = document.querySelector('[data-pv="tag"]');
+    if (tagEl) tagEl.textContent = isSell ? (ui.pubTag || "未分类") : "求购";
+
+    var imgEl = document.querySelector('[data-pv="img"]');
+    if (imgEl) {
+      var url = (ui.pubImages || [])[0];
+      if (url) {
+        imgEl.innerHTML = '<img src="' + esc(url) + '" alt="">';
+        imgEl.classList.add("has");
+      } else {
+        imgEl.innerHTML = "<span>还没选图</span>";
+        imgEl.classList.remove("has");
+      }
+    }
+  }
+
+  function viewPublish() {
+    if (!S.me) { nav("#/publish"); return; }
+
+    /* 编辑模式（P9）：先把详情取回来，再按发布页同一套表单预填，
+       避免「编辑」另写一套表单导致两处校验口径分叉 */
+    if (ui.editId && !ui.editData) {
+      var editId = ui.editId;
+      shell(blockLoading("正在加载商品…"), { title: "编辑商品", noTab: true, search: false });
+      api.goods.detail(editId).then(function (d) {
+        if (ui.editId !== editId) return;
+        ui.editData = d;
+        ui.pubDraft = null;                  // 编辑是一次新的填写：草稿从这件商品重新起
+        ui.pubMode = "sell";
+        ui.pubCat = d.card.cat;
+        ui.pubTag = d.card.tag;
+        ui.pubImages = (d.card.images || []).slice(0, 3);
+        while (ui.pubImages.length < 3) ui.pubImages.push(null);
+        viewPublish();
+      }).catch(function (e) {
+        shell(blockError(e), { title: "编辑商品", noTab: true, search: false });
+      });
+      return;
+    }
+
+    if (!curCat()) {
+      shell(blockLoading("正在加载分类…"), { title: "发布", noTab: true, search: false });
+      loadMeta().then(function () { viewPublish(); });
+      return;
+    }
+
+    var c = curCat();
+    if (c.tags.indexOf(ui.pubTag) < 0) ui.pubTag = c.tags[0] || "";
+
+    /* 未认证先把门槛说在前面（服务端也会拦，这里只是不让用户白填一遍） */
+    if (S.me.verify !== "verified") {
+      shell(
+        '<div class="pub">' +
+          pubHeadHtml("发布前先认证", "过认证只要一个学号；认证失败也不影响继续浏览。", "#/home", true) +
+          '<div class="pub-gate">' +
+            '<span class="pg-ic">!</span>' +
+            "<div><h2>先过学生认证再发布</h2>" +
+            "<p>未认证不能发布商品与私聊（BR01）。只需学号，认证失败也不影响继续浏览。</p></div>" +
+          "</div>" +
+          '<div class="form-wrap">' +
+            '<div class="field"><label for="vf-no">学号（8—12 位数字）</label>' +
+            '<input id="vf-no" inputmode="numeric" placeholder="例 20231234"><div class="emsg"></div></div>' +
+            '<div class="field"><label for="vf-grade">年级（选填）</label><input id="vf-grade" placeholder="例 2023 级"></div>' +
+            '<div class="field"><label for="vf-major">专业（选填）</label><input id="vf-major" placeholder="例 计算机科学与技术"></div>' +
+            '<button class="btn fill" style="width:100%" data-act="do-verify">提交学生认证</button></div>' +
+        "</div>",
+        { title: "发布", noTab: true, search: false, crumb: false });
+      return;
+    }
+
+    var isSell = ui.pubMode === "sell";
+    var edit = ui.editData;
+    var draft = ensureDraft(edit);
+
+    /* 卖：01 图 → 02 基本信息 → 03 价格 → 04 补充；求购省掉图，编号整体前移 */
+    var stepPhoto = "01";
+    var stepBasic = isSell ? "02" : "01";
+    var stepPrice = isSell ? "03" : "02";
+    var stepDesc = isSell ? "04" : "03";
+
+    /* 分段编号：页面内的层级索引（01/02/03…），不是业务规则编号。
+       编号显式传进来，不靠计数器——下面几块的拼装顺序和显示顺序并不一致 */
+    function secHead(no, title, sub) {
+      return '<div class="pub-h"><span class="pub-n">' + no + "</span>" +
+        "<h2>" + title + "</h2>" +
+        (sub ? '<span class="pub-hs">' + sub + "</span>" : "") + "</div>";
+    }
+
+    var tags = c.tags.map(function (t) {
+      return '<button class="chip' + (ui.pubTag === t ? " on" : "") + '" data-tag="' + esc(t) + '">' + esc(t) + "</button>";
+    }).join("");
+
+    var catField = isSell
+      ? '<div class="field"><label for="f-cat">分类</label>' +
+        (edit
+          ? '<div class="ro-box"><b>' + esc(c.name) + '</b>' +
+            '<span class="hint" style="display:inline;margin-left:8px">分类不可改；要换分类请下架重发</span></div>'
+          : '<select id="f-cat">' +
+            S.categories.map(function (x) {
+              return '<option value="' + esc(x.id) + '"' + (x.id === ui.pubCat ? " selected" : "") + ">" + esc(x.name) + "</option>";
+            }).join("") + "</select>") +
+        "</div>"
+      : "";
+
+    /* 分类专属字段：字段名 / 选项全部来自 /api/meta/categories，前端不写死 */
+    var fields = c.fields.map(function (f) {
+      var v = draft.fields[f.key] || "";
+      if (f.options && f.options.length) {
+        return '<div class="field"><label>' + esc(f.label) + '</label><select data-k="' + esc(f.key) + '">' +
+          f.options.map(function (o) {
+            return "<option" + (o === v ? " selected" : "") + ">" + esc(o) + "</option>";
+          }).join("") + "</select></div>";
+      }
+      return '<div class="field"><label>' + esc(f.label) + '</label>' +
+        '<input type="text" data-k="' + esc(f.key) + '" value="' + esc(v) + '" placeholder="选填，如实填写"></div>';
+    }).join("");
+
+    var priceBlock = isSell
+      ? '<section class="pub-sec">' + secHead(stepPrice, "定个价", "写 0 就是送") +
+        '<div class="field" data-f="price"><label for="f-price">价格</label>' +
+          '<div class="pub-price"><span class="cur">¥</span>' +
+            '<input id="f-price" type="number" min="0" step="1" inputmode="decimal" value="' + esc(draft.price) + '" placeholder="0">' +
+            '<span class="unit">元</span></div>' +
+          '<div class="emsg"></div>' +
+          '<div class="hint">0 元表示免费赠送；成交后当面收款，平台不经手资金（Q01）。</div>' +
+        "</div></section>"
+      : '<section class="pub-sec">' + secHead(stepPrice, "期望价位", "可只填一边") +
+        '<div class="field" data-f="price"><label>多少钱能接受</label>' +
+          '<div class="pub-range">' +
+            '<input id="f-pmin" type="number" min="0" inputmode="decimal" value="' + esc(draft.pmin) + '" placeholder="最低">' +
+            '<span class="dash">—</span>' +
+            '<input id="f-pmax" type="number" min="0" inputmode="decimal" value="' + esc(draft.pmax) + '" placeholder="最高">' +
+          "</div>" +
+          '<div class="emsg"></div>' +
+          '<div class="hint">求购不会自动匹配（Q05）：有货的同学看到后会来聊天里出价。</div>' +
+        "</div></section>";
+
+    var photoBlock = isSell
+      ? '<section class="pub-sec">' + secHead(stepPhoto, "拍张实拍图", "第一张当封面") +
+        '<div class="field">' +
+          '<div class="photos pub-photos">' + pubSlotsHtml() + "</div>" +
+          '<input type="file" id="pub-file" accept="image/jpeg,image/png,image/webp" hidden>' +
+          '<div class="hint">支持 JPG / PNG / WebP，单张 ≤5MB。不传也能发，但会进「待补图」，72 小时内必须补（BR07）。</div>' +
+        "</div></section>"
+      : "";
+
+    var basicBlock =
+      '<section class="pub-sec">' + secHead(stepBasic, isSell ? "这是什么" : "求购什么",
+        isSell ? "分类决定下面的专属字段" : "一句话说清要什么") +
+        catField +
+        (isSell
+          ? '<div class="field"><label>标签（选一个）</label><div class="subbar pub-tags" style="margin:0">' + tags + "</div></div>"
+          : "") +
+        '<div class="field" data-f="title"><label for="f-title">标题</label>' +
+          '<input id="f-title" maxlength="40" value="' + esc(draft.title) + '" placeholder="' +
+            (isSell ? "例：iPad 第 9 代 64G 深空灰（4—40 字）" : "例：求一本《数据结构》严蔚敏版（4—40 字）") +
+          '"><div class="emsg"></div></div>' +
+      "</section>";
+
+    var descBlock =
+      '<section class="pub-sec">' + secHead(stepDesc, "补充说明",
+        isSell ? "成色、瑕疵、面交地点" : "补充你想说清的") +
+        (isSell ? '<div class="pub-2col">' + fields + "</div>" : "") +
+        '<div class="field" data-f="desc"><label for="f-desc">描述</label>' +
+          '<textarea id="f-desc" maxlength="200" placeholder="' +
+            (isSell ? "成色、瑕疵、面交地点……（5—200 字）" : "要哪个版本、什么时候要、能接受什么成色……（5—200 字）") + '">' +
+          esc(draft.desc) + '</textarea><div class="emsg"></div></div>' +
+      "</section>";
+
+    var mainBlocks = isSell
+      ? photoBlock + basicBlock + priceBlock + descBlock
+      : basicBlock + priceBlock + descBlock;
+
+    var submitBlock =
+      '<div class="pub-submit">' +
+        '<button class="btn fill pub-go" data-act="pub-submit">' +
+        (edit ? "保存修改" : (isSell ? "发布商品" : "发布求购")) + "</button>" +
+        '<p class="pub-fine">提交即代表同意《校园交易公约》：仅校内面交（BR04）</p>' +
+      "</div>";
+
+    var cover = (ui.pubImages || [])[0];
+    var aside =
+      '<aside class="pub-aside">' +
+        '<div class="pub-pv">' +
+          '<div class="pv-cap"><b>发布后长这样</b><span>列表里的一张卡</span></div>' +
+          '<div class="pv-card">' +
+            (isSell
+              ? '<div class="pv-img' + (cover ? " has" : "") + '" data-pv="img">' +
+                (cover ? '<img src="' + esc(cover) + '" alt="">' : "<span>还没选图</span>") + "</div>"
+              : "") +
+            '<div class="pv-body">' +
+              '<span class="pv-tag" data-pv="tag">' + esc(isSell ? (ui.pubTag || "未分类") : "求购") + "</span>" +
+              '<b class="pv-title" data-pv="title">' + esc(draft.title || (isSell ? "标题会显示在这里" : "求购标题会显示在这里")) + "</b>" +
+              '<span class="pv-price" data-pv="price">—</span>' +
+            "</div>" +
+          "</div>" +
+          '<p class="pv-note">只在本机预览，不会提交任何内容。</p>' +
+        "</div>" +
+        '<div class="pub-meet">' +
+          "<b>在哪儿面交</b>" +
+          "<p>东校区图书馆门口、一食堂后门，都是人多的地方。</p>" +
+          '<button class="btn ghost sm" data-act="show-meetmap">看面交点地图</button>' +
+        "</div>" +
+        '<div class="pub-tips">' +
+          "<b>发布前看一眼</b>" +
+          "<ul>" +
+            (isSell
+              ? "<li><i>1</i>实拍、光线正常，成交快得多</li>" +
+                "<li><i>2</i>不传图会进「待补图」，72 小时内必须补</li>" +
+                "<li><i>3</i>只做校内面交，别留校外地址（BR04）</li>"
+              : "<li><i>1</i>写清书名、版本、第几版，别人才知道你说的是哪一本</li>" +
+                "<li><i>2</i>价位写区间比写死一个数更容易被响应</li>" +
+                "<li><i>3</i>只做校内面交，别留校外地址（BR04）</li>") +
+          "</ul>" +
+        "</div>" +
+      "</aside>";
+
+    shell(
+      '<div class="pub">' +
+        pubHeadHtml(
+            edit ? "编辑商品" : (isSell ? "发布闲置" : "发布求购"),
+            edit ? "改完点保存。分类不可改，要换分类请下架重发。"
+                 : (isSell ? "四段填完就能挂上去：先图后价，别人才看得懂。"
+                           : "说清要什么、能出多少钱，有货的同学会来聊。"),
+            edit ? "#/me" : parentOf("#/publish"), false) +
+        (edit ? "" :
+          '<div class="pub-modes">' +
+            '<button class="pub-mode' + (isSell ? " on" : "") + '" data-mode="sell">' +
+              '<span class="pm-no">卖</span>' +
+              '<span class="pm-t"><b>我要卖</b><i>把闲置挂上去</i></span></button>' +
+            '<button class="pub-mode' + (isSell ? "" : " on") + '" data-mode="want">' +
+              '<span class="pm-no">求</span>' +
+              '<span class="pm-t"><b>我要求购</b><i>缺什么发个帖</i></span></button>' +
+          "</div>") +
+        '<div class="pub-grid">' +
+          '<div class="pub-main">' + mainBlocks + submitBlock + "</div>" +
+          aside +
+        "</div>" +
+      "</div>",
+      { title: edit ? "编辑商品" : "发布", noTab: true, search: false, crumb: false });
+
+    paintPreview();
+  }
+
+  /** 发布页三个图槽：有图显预览＋可移除，没图是加号槽。只重画槽位，不动表单其它输入 */
+  function pubSlotsHtml() {
+    return [0, 1, 2].map(function (i) {
+      return pubSlotHtml(i);
+    }).join("");
+  }
+  function pubSlotHtml(i) {
+    var url = ui.pubImages[i] || "";
+    if (url) {
+      return '<div class="pslot has-img" data-slot="' + i + '">' +
+        '<img src="' + esc(url) + '" alt="已选商品图">' +
+        '<button class="ps-del" data-pub-del="' + i + '" aria-label="移除这张图">×</button></div>';
+    }
+    return '<div class="pslot' + (ui.pubUploading === i ? " uploading" : "") + '" data-slot="' + i + '">' +
+      '<button class="ps-add" data-pub-pick="' + i + '" aria-label="选择图片"' +
+      (ui.pubUploading === i ? " disabled" : "") + ">" + ICONS.plus +
+      '<span>' + (ui.pubUploading === i ? "上传中…" : "实拍图") + "</span></button></div>";
+  }
+  function paintPubSlot(i) {
+    paintPreview();                       // 封面变了，右侧预览跟着换
+    var slot = document.querySelector('[data-slot="' + i + '"]');
+    if (slot) {
+      slot.outerHTML = pubSlotHtml(i);
+      return;
+    }
+    // 兜底：找不到槽位（理论上不该发生）就整组重画
+    var wrap = document.querySelector(".photos");
+    if (wrap) wrap.innerHTML = pubSlotsHtml();
+  }
+
+  function pickPubImage(i) {
+    ui.pubPick = i;
+    var inp = document.getElementById("pub-file");
+    if (!inp) return;
+    inp.value = "";
+    inp.click();
+  }
+
+  /** 个人中心「补图」：选一张 → 上传 → 追加到该商品（BR07 的另一半） */
+  function addPhoto(goodsId) {
+    ui.addPhotoFor = goodsId;
+    var inp = document.getElementById("pub-file") || createHiddenFileInput();
+    inp.value = "";
+    inp.click();
+  }
+  function createHiddenFileInput() {
+    var d = document.createElement("input");
+    d.type = "file";
+    d.id = "pub-file";
+    d.accept = "image/jpeg,image/png,image/webp";
+    d.hidden = true;
+    document.body.appendChild(d);
+    return d;
+  }
+
+  function submitPublish() {
+    var titleBox = document.querySelector('[data-f="title"]');
+    var priceBox = document.querySelector('[data-f="price"]');
+    var descBox = document.querySelector('[data-f="desc"]');
+    [titleBox, priceBox, descBox].forEach(function (b) {
+      if (b) { b.classList.remove("err"); var m = b.querySelector(".emsg"); if (m) m.textContent = ""; }
+    });
+
+    var title = (document.getElementById("f-title").value || "").trim();
+    var desc = (document.getElementById("f-desc").value || "").trim();
+    var bad = false;
+
+    function mark(box, msg) {
+      bad = true;
+      box.classList.add("err");
+      var m = box.querySelector(".emsg");
+      if (m) m.textContent = msg;
+    }
+
+    if (title.length < 4 || title.length > 40) {
+      mark(titleBox, title.length ? "标题需要 4—40 个字（当前 " + title.length + " 个），请补全关键信息" : "标题不能为空");
+    }
+    if (desc.length < 5 || desc.length > 200) {
+      mark(descBox, desc.length ? "描述需要 5—200 个字（当前 " + desc.length + " 个）" : "请写一句商品描述");
+    }
+
+    if (ui.pubMode === "sell") {
+      var raw = document.getElementById("f-price").value;
+      var p = Number(raw);
+      if (raw === "" || !isFinite(p) || p < 0) {
+        mark(priceBox, "价格不能是负数（0 元表示免费赠送）");
+      }
+    } else {
+      var a = document.getElementById("f-pmin").value, b = document.getElementById("f-pmax").value;
+      var lo = a === "" ? null : Number(a), hi = b === "" ? null : Number(b);
+      if (lo !== null && hi !== null && lo > hi) mark(priceBox, "期望区间不成立：最低价不能高于最高价");
+      else if (lo !== null && lo < 0) mark(priceBox, "期望价不能是负数");
+      else if (hi !== null && hi < 0) mark(priceBox, "期望价不能是负数");
+    }
+
+    if (bad) {
+      toast("请按红字提示修改（输入已保留）");
+      var first = document.querySelector(".field.err");
+      if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+
+    if (ui.pubMode === "sell") {
+      var fields = {};
+      Array.prototype.forEach.call(document.querySelectorAll("[data-k]"), function (n) {
+        fields[n.getAttribute("data-k")] = n.value;
+      });
+      var payload = {
+        title: title, tag: ui.pubTag,
+        price: Number(document.getElementById("f-price").value),
+        description: desc,
+        images: (ui.pubImages || []).filter(Boolean),
+        fields: fields
+      };
+      // 编辑不带 cat：分类不可改，后端也不接受这个字段
+      var save = ui.editId
+        ? api.goods.update(ui.editId, payload)
+        : api.goods.publish(Object.assign({ cat: ui.pubCat, cover: null }, payload));
+
+      save.then(function (d) {
+        if (ui.editId) {
+          var editedId = ui.editId;
+          ui.editId = null; ui.editData = null; ui.pubImages = []; ui.pubDraft = null;
+          toast("已保存修改");
+          ui.from = "#/me/publish";             // 从我的发布进来编辑的：新详情页的父级仍是我的发布
+          replaceHash("#/goods/" + editedId);   // 表单已完成：返回不该再退回编辑页
+          return;
+        }
+        toast("发布成功：" + d.card.title + (d.card.status === "needPhoto" ? "（待补图，72 小时内补）" : "，已进入首页商品流"));
+        ui.pubImages = [null, null, null];
+        ui.pubDraft = null;                  // 发布完成，下一件从空白开始
+        S.cateCounts = null;                 // 分类页的「在卖几件」得重算
+        ui.from = "#/home";
+        replaceHash("#/goods/" + d.card.id);
+      }).catch(function (e) {
+        // 服务端校验失败时 data 是 {字段: 提示}，点名到字段（与前端校验同一套话术）
+        if (e.status === 400 && e.data && typeof e.data === "object") {
+          if (e.data.title) mark(titleBox, e.data.title);
+          if (e.data.description) mark(descBox, e.data.description);
+          toast(e.message);
+        } else fail(e, ui.editId ? "保存失败" : "发布失败");
+      });
+    } else {
+      var pmin = document.getElementById("f-pmin").value;
+      var pmax = document.getElementById("f-pmax").value;
+      api.publishWant({
+        title: title,
+        rangeMin: pmin === "" ? null : Number(pmin),
+        rangeMax: pmax === "" ? null : Number(pmax)
+      }).then(function (w) {
+        toast("求购已发布到求购广场：" + w.title);
+        ui.pubDraft = null;
+        replaceHash("#/wants");
+      }).catch(function (e) {
+        if (e.status === 400 && e.data && e.data.title) mark(titleBox, e.data.title);
+        else fail(e, "发布求购失败");
+      });
+    }
+  }
+
+  function doVerify() {
+    var no = (document.getElementById("vf-no").value || "").trim();
+    if (!/^\d{8,12}$/.test(no)) { fieldError("vf-no", "学号应为 8—12 位数字"); return; }
+    api.auth.verify({
+      studentNo: no,
+      grade: (document.getElementById("vf-grade").value || "").trim(),
+      major: (document.getElementById("vf-major").value || "").trim()
+    }).then(function (me) {
+      S.me = me;
+      if (S.meView) S.meView.user = me;
+      toast("认证通过，现在可以发布与私聊了");
+      viewPublish();
+    }).catch(function (e) { fail(e, "认证失败"); });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
