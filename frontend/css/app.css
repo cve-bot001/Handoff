@@ -1497,3 +1497,190 @@ a { color: var(--primary-700); text-decoration: none; }
 
 
 /* ============================================================
+ * 发布页（P08）
+ *   原来的发布页是「一条竖直的表单」，每个字段一样重，看不出先填什么。
+ *   这一版把它拆成：模式票根 → 四段带编号的表单 → 右侧预览＋提示。
+ *   编号是页面内的顺序索引（切「求购」会重排），不是业务规则编号。
+ *   颜色只用令牌，换肤（theme-brutal.css）不用改结构。
+ * ============================================================ */
+.pub { max-width: 1000px; margin: 0 auto; }
+
+/* 页头：桌面才有（手机顶栏自带「‹ 返回 发布」，不重复占高度） */
+.pub-head { display: none; }
+.ph-note { display: none; }
+@media (min-width: 1100px) {
+  .pub-head .ph-note {
+    display: inline-flex; align-items: center; margin-left: auto; flex: none;
+    font-size: 11.5px; font-weight: 700; color: var(--text2);
+    background: var(--amber-50); border: 1px solid var(--border);
+    border-radius: 999px; padding: 4px 11px; white-space: nowrap;
+  }
+}
+
+/* 模式：两张票根。选中用底色＋描边，不只靠颜色（文字里也写了「我在卖/我在求」） */
+.pub-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.pub-mode {
+  display: flex; align-items: center; gap: 10px; text-align: left;
+  padding: 11px 14px; background: var(--surface); color: var(--text2);
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  transition: transform var(--ease), box-shadow var(--ease), border-color var(--ease), background var(--ease);
+}
+.pub-mode .pm-no {
+  flex: none; font-size: 11px; font-weight: 700; letter-spacing: .06em; line-height: 1.6;
+  color: var(--text3); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px;
+}
+.pub-mode .pm-t { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pub-mode b { font-size: 15px; font-weight: 600; color: var(--text); }
+.pub-mode i { font-style: normal; font-size: 12px; color: var(--text3); }
+.pub-mode:hover { border-color: var(--primary); }
+.pub-mode.on { border-color: var(--primary); background: var(--primary-50); }
+.pub-mode.on .pm-no { color: var(--primary-700); border-color: var(--primary); }
+
+.pub-grid { display: grid; gap: 14px; }
+.pub-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* 每一段是一张纸：标题行 ＋ 字段 */
+.pub-sec {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card); padding: 14px 16px 2px;
+}
+.pub-h {
+  display: flex; align-items: center; gap: 8px;
+  padding-bottom: 10px; margin-bottom: 14px; border-bottom: 1px dashed var(--divider);
+}
+.pub-n {
+  flex: none; font-size: 11.5px; font-weight: 700; letter-spacing: .06em;
+  color: var(--primary-700); background: var(--primary-50); border-radius: 6px; padding: 1px 7px;
+}
+.pub-h h2 { font-size: 15.5px; font-weight: 600; letter-spacing: -.2px; }
+.pub-hs { margin-left: auto; font-size: 12px; color: var(--text3); text-align: right; }
+
+/* 图槽：三格等宽，第一格固定是封面（角标写出来，不靠猜） */
+/* 三格等宽，但整排封顶 470px：宽屏下图片不该跟着表单一起变胖 */
+.pub-photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 470px; }
+.pub-photos .pslot { width: auto; height: auto; aspect-ratio: 1 / 1; border-radius: 10px; }
+.pub-photos .pslot:first-child::after {
+  content: "封面"; position: absolute; left: 6px; top: 6px;
+  font-size: 10.5px; font-weight: 800; line-height: 17px;
+  color: #fff; background: var(--primary);
+  border: 1.5px solid var(--text); border-radius: 999px; padding: 0 7px;
+}
+.pub-photos .ps-add svg { width: 24px; height: 24px; }
+.pub-tags { flex-wrap: wrap; overflow: visible; }
+
+/* 价格：全页最重的元素。输入框去掉自己的边框，跟 ¥ / 元 合成一个整体 */
+.pub-price {
+  display: flex; align-items: center; gap: 8px;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--surface); padding: 3px 14px;
+  transition: border-color var(--ease), box-shadow var(--ease);
+}
+.pub-price .cur { flex: none; font-size: 21px; font-weight: 700; color: var(--accent); }
+.pub-price input {
+  width: 100%; height: 44px; padding: 0; border: 0; background: none;
+  font-size: 26px; font-weight: 700; letter-spacing: -.5px;
+}
+.pub-price input:focus { outline: none; box-shadow: none; border: 0; }
+.pub-price .unit { flex: none; font-size: 13px; color: var(--text3); }
+.field.err .pub-price { border-color: var(--danger); }
+.pub .form-wrap { max-width: 760px; margin-left: auto; margin-right: auto; }
+.pub-range { display: flex; align-items: center; gap: 10px; }
+.pub-range input { flex: 1; min-width: 0; }
+.pub-range .dash { flex: none; color: var(--text3); }
+
+.pub-submit { display: flex; flex-direction: column; gap: 8px; }
+.pub-go { width: 100%; height: 52px; font-size: 16.5px; font-weight: 700; border-radius: 12px; }
+.pub-fine { text-align: center; font-size: 12px; color: var(--text3); }
+
+/* 右侧：手机不占地方（预览是桌面上「顺手看一眼」的东西） */
+.pub-aside { display: none; }
+.pub-pv, .pub-tips {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card); padding: 12px 14px;
+}
+.pv-cap { display: flex; align-items: baseline; gap: 6px; margin-bottom: 10px; }
+.pv-cap b { font-size: 13px; font-weight: 600; }
+.pv-cap span { font-size: 11.5px; color: var(--text3); }
+.pv-card { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.pv-img {
+  aspect-ratio: 16 / 11; display: flex; align-items: center; justify-content: center;
+  background: var(--sunken); color: var(--text3); font-size: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.pv-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pv-body { display: flex; flex-direction: column; gap: 5px; padding: 10px 12px 12px; }
+.pv-tag {
+  align-self: flex-start; font-size: 11px; color: var(--text2);
+  background: var(--sunken); border-radius: 4px; padding: 1px 7px;
+}
+.pv-title {
+  font-size: 14px; font-weight: 600; line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.pv-price { font-size: 19px; font-weight: 700; color: var(--accent); letter-spacing: -.3px; }
+.pv-note { margin-top: 10px; font-size: 11.5px; color: var(--text3); }
+
+.pub-2col { display: block; }
+
+.pub-meet {
+  margin-top: 12px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--r-card);
+  box-shadow: var(--sh-card); padding: 12px 14px;
+}
+.pub-meet b { font-size: 13px; font-weight: 600; }
+.pub-meet p { margin: 4px 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.55; }
+
+.pub-tips { margin-top: 12px; }
+.pub-tips b { font-size: 13px; }
+.pub-tips ul { list-style: none; display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.pub-tips li { display: flex; gap: 8px; font-size: 12.5px; color: var(--text2); line-height: 1.55; }
+.pub-tips li i {
+  flex: none; width: 17px; height: 17px; margin-top: 2px; border-radius: 50%;
+  background: var(--amber-50); color: var(--amber-deep);
+  font-size: 11px; font-style: normal; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* 未认证：把门槛做成一张告示，而不是一条挤在最上面的黄条 */
+.pub-gate {
+  display: flex; gap: 12px; align-items: flex-start;
+  max-width: 760px; margin: 0 auto 14px;
+  background: var(--warn-bg); border: 1px solid var(--border);
+  border-radius: var(--r-card); padding: 14px 16px;
+}
+.pub-gate .pg-ic {
+  flex: none; width: 26px; height: 26px; border-radius: 50%;
+  background: var(--warn); color: #fff; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+}
+.pub-gate h2 { font-size: 15.5px; font-weight: 600; }
+.pub-gate p { margin-top: 3px; font-size: 12.5px; color: var(--text2); line-height: 1.6; }
+
+@media (min-width: 960px) {
+  .pub-grid { grid-template-columns: minmax(0, 1fr) 302px; gap: 20px; align-items: start; }
+  .pub-aside { display: block; position: sticky; top: 132px; }
+  .pub-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+  /* 页头一行：返回方钮 ＋ 标题 / 说明。返回不再是独立的面包屑条 */
+  .pub-head { display: flex; align-items: center; gap: 14px; margin: 0 0 18px; }
+  .pub-back {
+    flex: none; width: 44px; height: 44px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    line-height: 1; cursor: pointer;
+    transition: transform var(--ease), box-shadow var(--ease), background var(--ease), border-color var(--ease);
+  }
+  .pub-back svg { width: 21px; height: 21px; display: block; }
+  .pub-back:hover { border-color: var(--primary); background: var(--primary-50); }
+  .pub-ht { min-width: 0; }
+  .pub-ht h1 { font-size: 26px; font-weight: 700; letter-spacing: -.5px; line-height: 1.25; }
+  .pub-ht h1::after {
+    content: ""; display: block; width: 44px; height: 4px; margin-top: 7px;
+    background: var(--amber); border-radius: 2px;
+  }
+  .pub-ht p { margin-top: 7px; font-size: 13px; color: var(--text2); }
+  /* 未认证时页面只有一列 760 的表单，页头跟着同一条中线 */
+  .pub-head.narrow { max-width: 760px; margin-left: auto; margin-right: auto; }
+}
+
+
+/* ============================================================
