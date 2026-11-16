@@ -1684,3 +1684,100 @@ a { color: var(--primary-700); text-decoration: none; }
 
 
 /* ============================================================
+ * 分类页（P04）
+ *   原来手机上是四张通栏大卡（16:9 图 + 三段文案），四个品类要翻一屏半。
+ *   改成「货架格」：一行两格，格子里 图 / 名 / 在卖几件 / 两个标签，
+ *   一屏扫完；第 4 格留给求购广场（它不是品类，所以不配品类图）。
+ *   桌面 ≥900 变一行四格，和首页的三张品类卡区分开（首页是导览，这里是选货）。
+ * ============================================================ */
+.cate { max-width: 1000px; margin: 0 auto; }
+
+.cate-head { margin: 0 0 14px; }
+.cate-head h1 { font-size: 22px; font-weight: 700; letter-spacing: -.3px; }
+.cate-head p { margin-top: 4px; font-size: 12.5px; color: var(--text2); }
+
+.cate-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+.cate-tile {
+  display: flex; flex-direction: column; overflow: hidden; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card);
+  transition: transform var(--ease), box-shadow var(--ease);
+}
+.ct-art {
+  position: relative; aspect-ratio: 4 / 3; overflow: hidden;
+  background: var(--sunken); border-bottom: 1px solid var(--border);
+}
+.ct-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 件数压在图上：一眼知道这个品类有没有货，而不是点进去才发现是空的 */
+.ct-n {
+  position: absolute; left: 8px; bottom: 8px;
+  font-size: 11px; font-weight: 700; white-space: nowrap;
+  color: var(--text); background: rgba(255, 255, 255, .94);
+  border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px;
+}
+.ct-body { display: flex; flex-direction: column; gap: 3px; flex: 1; padding: 9px 11px 11px; }
+.ct-h { display: flex; align-items: center; gap: 6px; }
+.ct-h h3 { font-size: 15px; font-weight: 700; letter-spacing: -.2px; }
+.ct-go { margin-left: auto; font-size: 13px; color: var(--text3); }
+.ct-body p {
+  font-size: 11.5px; color: var(--text2); line-height: 1.5;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ct-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: auto; padding-top: 6px; }
+.ct-tags span {
+  font-size: 10.5px; line-height: 1.6; white-space: nowrap;
+  color: var(--text2); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 999px; padding: 0 7px;
+  cursor: pointer;
+}
+.ct-tags span.more { border-color: transparent; background: none; color: var(--text3); cursor: default; }
+
+/* 求购那一格：没有品类图，用纸色 + 大图标，跟三个品类区分开 */
+.cate-tile.no-art .ct-art {
+  display: flex; align-items: center; justify-content: center;
+  background: var(--amber-50); font-size: 34px; line-height: 1;
+}
+
+.cate-foot { margin: 14px 2px 0; font-size: 12px; color: var(--text3); line-height: 1.7; }
+.cate-foot a { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+
+@media (min-width: 900px) {
+  .cate-head { margin-bottom: 18px; }
+  .cate-head h1 { font-size: 26px; }
+  .cate-head p { font-size: 13px; }
+  .cate-grid { grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .ct-h h3 { font-size: 16px; }
+  .ct-body { padding: 11px 13px 13px; }
+}
+
+
+/* ============================================================
+ * 详情页（P06）——桌面重排
+ *   原来：两张 4:3 大图竖叠（左栏 700px 高）＋ 右栏 500px，页面重心整个歪；
+ *        操作条还是一块 fixed 的悬浮板，压在图片上。
+ *   现在：图集 = 主图 1:1 ＋ 76px 缩略条；信息栏里的按钮落在信息栏末尾，
+ *        手机上它依旧是贴底那条 bar（同一份 DOM，靠 CSS 换位置）。
+ * ============================================================ */
+@media (min-width: 720px) {
+  .d-actions .actionbar {
+    position: static; left: auto; right: auto; bottom: auto; transform: none; z-index: auto;
+    width: auto; margin: 14px 0 4px; padding: 9px 11px;
+    display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+    background: var(--surface);
+    border: 2px solid var(--text); border-radius: 14px;
+    box-shadow: var(--sh-1); backdrop-filter: none;
+  }
+  .d-actions .actionbar .icon-act { width: 54px; }
+  .d-actions .actionbar .btn { flex: 0 0 auto; }
+  /* 举报是低频动作：推到最右边，不跟主操作挤在一起 */
+  .d-actions .actionbar .tb-btn { color: var(--text3); margin-left: auto; }
+
+  /* 信息栏的标题在桌面上再重一档，和左边的大图对得上 */
+  .d-info .d-title { font-size: 25px; margin-top: 14px; }
+  .d-info .d-price-row { margin-top: 2px; }
+  .d-info .d-price-row .price { font-size: 32px; }
+}
+
+
+/* ============================================================
