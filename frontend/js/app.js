@@ -1824,5 +1824,414 @@
   }
 
   /* ============================================================
+   * 十、消息（P10）与私聊（P11）
+   *
+   * 上一版把「会话列表」和「对话」塞进了同一个页面，那不像任何一个真实的 IM：
+   * 会话列表属于 P10 消息页，聊天页只该是一对一的对话。这一版拆开了：
+   *   #/messages → 会话列表（点击进 #/chat/{convId}）
+   *   #/chat/{id} → 只有这一场对话
+   *
+   * 聊天页的结构参考抖音私信：页内顶栏（返回＋对方头像＋昵称/在线＋主页入口）、
+   * 商品上下文条、按 5 分钟分组的时间线、对方消息带头像而自己不重复头像、
+   * 底部圆角输入条。配色与字体仍走方案 C（纸色＋砖红＋衬线标题），不另起一套。
+   *
+   * 口径不变：议价 3 轮上限（BR13）、议价不自动成交（Q06）、BR04 校内面交、
+   * 未认证对方给风险提示 —— 这些是业务规则，不因换布局而改。
+   * ============================================================ */
+  var chatCache = { list: [], page: null };
+  var EMOJIS = ["🙂", "😄", "😅", "👍", "🙏", "🎉", "😭", "🤔", "❤️", "👌"];
+
+  /* ---------- P10 消息页：会话列表 ---------- */
+  function convRowHtml(x, active) {
+    var topic = x.goodsId ? (x.goodsTitle || "商品已删除") : (x.wantTitle || "求购话题");
+    var last = x.lastText ? String(x.lastText) : "";
+    if (x.lastType === "bargain") last = "【议价】" + last;
+    return '<div class="conv' + (active ? " on" : "") + '" data-nav="#/chat/' + esc(x.id) + '">' +
+      avatarHtml(x.peerName, x.peerId) +
+      '<div class="conv-main">' +
+        '<div class="conv-line"><span class="conv-name">' + esc(x.peerName) +
+          (x.peerOnline ? ' <span class="tag ok">在线</span>' : "") + "</span>" +
+          '<span class="conv-time">' + esc(x.lastAtText || "") + "</span></div>" +
+        '<div class="conv-prev"><p>' + esc(last || "（还没有消息，去打个招呼）") + "</p>" +
+          (x.unread ? '<span class="bdg">' + x.unread + "</span>" : "") + "</div>" +
+        (x.goodsId || x.wantTitle
+          ? '<div class="conv-good">' + (x.goodsId ? ICONS.chat : "🧾") +
+            "<b>" + esc(topic) + "</b>" +
+            (x.goodsPrice != null ? '<span class="gp">' + money2(x.goodsPrice) + "</span>" : "") + "</div>"
+          : "") +
+      "</div></div>";
+  }
+
+  /* 消息页顶部的系统通知入口：通知不再只做「未读合并卡」，历史都在 #/notices */
+  function noticeEntryHtml() {
+    var n = (S.meView && S.meView.unreadNotices) || 0;
+    return '<div class="notice-entry" data-nav="#/notices">' +
+      '<span class="ne-ico">🔔</span>' +
+      '<div class="ne-txt"><b>系统通知</b><span>' +
+      (n ? n + " 条未读" : "认证结果、订单动态、举报处置") + "</span></div>" +
+      '<span class="ne-go">›</span></div>';
+  }
+
+  function viewMessages() {
+    if (!S.me) { nav("#/messages"); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在加载会话…"), { title: "消息", search: false });
+
+    api.conversations.list().then(function (list) {
+      if (token !== renderToken) return;
+      chatCache.list = list || [];
+      if (!chatCache.list.length) {
+        shell(noticeEntryHtml() + blockEmpty("💬", "还没有任何消息",
+          "在商品详情点「聊一聊」就会开一个会话；这里不会自动冒出人来找你"),
+          { title: "消息", search: false });
+        return;
+      }
+      var unread = chatCache.list.reduce(function (a, c) { return a + (c.unread || 0); }, 0);
+      shell(
+        noticeEntryHtml() +
+        '<div class="sect" style="margin-top:4px">会话' +
+        '<span class="more">' + (unread ? unread + " 条未读" : "全部已读") + "</span></div>" +
+        '<div class="rows">' + chatCache.list.map(function (c) { return convRowHtml(c); }).join("") + "</div>",
+        // 注意：map(convRowHtml) 会把数组下标当 active 传进去，列表里第 2 条起会被误标成「选中」
+        { title: "消息", search: false });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "消息", search: false });
+    });
+  }
+
+  /* 系统通知历史（P10 的通知区）：全部通知，未读高亮，可一键标已读 */
+  function viewNotices() {
+    if (!S.me) { nav("#/notices"); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在加载通知…"),
+      { title: "系统通知", noTab: true, search: false, back: "#/messages" });
+
+    api.me.notices().then(function (list) {
+      if (token !== renderToken) return;
+      var arr = list || [];
+      var unread = arr.filter(function (n) { return !n.read; }).length;
+
+      var head = arr.length
+        ? '<div class="sect" style="margin-top:4px">全部通知' +
+          '<span class="more">' + (unread ? unread + " 条未读" : "全部已读") + "</span></div>" +
+          (unread
+            ? '<div style="text-align:right;margin-bottom:8px">' +
+              '<button class="btn ghost sm" data-act="notices-read">全部标为已读</button></div>'
+            : "")
+        : "";
+
+      var rows = arr.length
+        ? '<div class="rows">' + arr.map(function (n) {
+            /* 通知正文里带订单号/商品号（O02、G08）时给出对应页面，没有号的就只读 */
+            var mm = String(n.text || "").match(/(?:^|[^A-Za-z0-9])([OG]\d{2,})(?![A-Za-z0-9])/);
+            var go = mm ? (mm[1].charAt(0) === "O" ? "#/order/" : "#/goods/") + mm[1] : "";
+            return '<div class="row notice-row' + (n.read ? "" : " unread") + (go ? " linkable" : "") + '"' +
+              (go ? ' data-nav="' + go + '" role="link" tabindex="0"' : "") + '>' +
+              '<div class="body"><div class="t" style="font-weight:' + (n.read ? 400 : 600) + '">' +
+              esc(n.text) + "</div>" +
+              '<div class="meta">' + esc(n.atText || "") + (go ? " · 点开查看" : "") + "</div></div>" +
+              (n.read ? "" : '<span class="n-dot" aria-label="未读"></span>') + "</div>";
+          }).join("") + "</div>"
+        : blockEmpty("🔔", "还没有系统通知", "认证结果、订单动态、举报处置会出现在这里");
+
+      shell(head + rows, { title: "系统通知", noTab: true, search: false, back: "#/messages" });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "系统通知", noTab: true, search: false, back: "#/messages" });
+    });
+  }
+
+  /* ---------- P11 聊天页：一对一对话 ---------- */
+  function viewChat(convId) {
+    if (!S.me) { nav("#/messages"); return; }
+    var token = ++renderToken;
+    if (convId) ui.chatId = convId;
+    shell(blockLoading("正在打开会话…"), { noTab: true, noTop: true, raw: true, search: false });
+
+    var pre = chatCache.list.length ? Promise.resolve(chatCache.list) : api.conversations.list();
+    pre.then(function (list) {
+      if (token !== renderToken) return;
+      if (list) chatCache.list = list || [];
+      var want = convId || ui.chatId;
+      var sel = want ? chatCache.list.filter(function (c) { return c.id === want; })[0] : null;
+      if (!sel && !want) sel = chatCache.list[0];   // 没指定会话（直接进 #/chat）→ 退回第一个
+      if (!sel) {
+        /* 可能从旧链接进来或会话已被删；给一条明确的出路，不要白屏 */
+        shell(blockEmpty("💬", "找不到这个会话", "它可能已经不在你的消息列表里了",
+          '<button class="btn fill sm" data-nav="#/messages">回到消息</button>'),
+          { title: "私聊", noTab: true, search: false, back: "#/messages" });
+        return;
+      }
+      ui.chatId = sel.id;
+      renderChat(sel, null);
+      return loadMessages(sel.id, token);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "私聊", noTab: true, search: false, back: "#/messages" });
+    });
+  }
+
+  /** 时间线的解析：后端给 "2026-10-12T13:52"，统一成毫秒，用于 5 分钟分组 */
+  function parseAt(a) {
+    if (!a) return NaN;
+    var s = String(a).replace(" ", "T");
+    if (s.length === 16) s += ":00";
+    var t = Date.parse(s);
+    return isNaN(t) ? NaN : t;
+  }
+
+  function textMsgHtml(m, head) {
+    var me = m.mine;
+    return '<div class="mrow' + (me ? " me" : "") + '">' +
+      (me ? "" : avatarHtml(head && head.peerName, head && head.peerId, "sm")) +
+      '<div class="mcol"><div class="bubble">' + esc(m.text) + "</div></div></div>";
+  }
+
+  function bargainMsgHtml(m, head, sel) {
+    var me = m.mine;
+    var st = m.state === "pending" ? '<span class="tag warn">等对方处理 · 第 ' + m.round + " 轮</span>"
+      : m.state === "accepted" ? '<span class="tag ok">已成交 · 第 ' + m.round + " 轮</span>"
+      : '<span class="tag neutral">未达成 · 第 ' + m.round + " 轮</span>";
+    /* 议价不自动成交（Q06）：达成合意后仍要回到商品页下单，这里给出那条路 */
+    var acts = (m.state === "pending" && !me && sel.goodsId)
+      ? '<div class="bc-acts"><button class="btn sm fill" data-bargain-order="' + esc(m.id) + '" data-gid="' +
+        esc(sel.goodsId) + '">按 ' + money2(m.price) + " 去下单</button></div>"
+      : "";
+    return '<div class="mrow' + (me ? " me" : "") + '">' +
+      (me ? "" : avatarHtml(head && head.peerName, head && head.peerId, "sm")) +
+      '<div class="mcol" style="max-width:84%"><div class="bargain-card">' +
+        '<div class="bc-head">' + ICONS.chat +
+        esc(me ? S.me.nickname : (head ? head.peerName : "")) + " 发起议价 " + st + "</div>" +
+        '<div class="bc-price price">' + money2(m.price) + "</div>" +
+        '<div class="bc-text">' + esc(m.text) + "</div>" +
+        '<div class="bc-note">议价 3 轮上限（BR13）：达成后按此价下单，不会自动成交（Q06）。</div>' +
+        acts + "</div></div></div>";
+  }
+
+  function chatBodyHtml(messages, head, sel) {
+    if (!messages.length) {
+      return '<div class="empty" style="padding:40px 0 24px"><b>还没有消息</b>' +
+        '<div style="color:var(--text3);font-size:14px">发第一条打个招呼吧</div></div>';
+    }
+    var out = "", prevT = null;
+    messages.forEach(function (m) {
+      var t = parseAt(m.at);
+      var needTime = (prevT === null) || (!isNaN(t) && t - prevT > 5 * 60 * 1000);
+      if (needTime) out += '<div class="chat-time"><span>' + esc(m.atText || "") + "</span></div>";
+      if (!isNaN(t)) prevT = t;
+      out += m.type === "bargain" ? bargainMsgHtml(m, head, sel) : textMsgHtml(m, head);
+    });
+    return out;
+  }
+
+  /** 顶部「关于哪件东西」的常驻上下文条 —— 随时知道在聊什么，也能直接去下单 */
+  function chatCtxHtml(sel) {
+    if (!sel.goodsId) {
+      return sel.wantTitle
+        ? '<div class="chat-ctx"><span class="ctx-ico">🧾</span>' +
+          '<div class="ctx-txt"><b>' + esc(sel.wantTitle) + "</b><span>求购话题 · 不限品类</span></div></div>"
+        : "";
+    }
+    var ico = (sel.goodsCover && PH[sel.goodsCover]) ? PH[sel.goodsCover] : "📦";
+    return '<div class="chat-ctx"><span class="ctx-ico">' + ico + "</span>" +
+      '<div class="ctx-txt"><b>' + esc(sel.goodsTitle || "商品") + "</b>" +
+      "<span>正在聊这件 · 校内面交（BR04）</span></div>" +
+      (sel.goodsPrice != null ? '<span class="ctx-price">' + money2(sel.goodsPrice) + "</span>" : "") +
+      '<button class="btn fill sm" data-nav="#/goods/' + esc(sel.goodsId) + '">看商品</button></div>';
+  }
+
+  function chatDockHtml(sel, used, limit, verified) {
+    var hasGoods = !!sel.goodsId;
+    var risk = verified ? "只在校内公共地点面交，不要先转账（BR04）"
+      : "对方尚未完成学生认证，注意交易风险";
+    return '<div class="chat-dock">' +
+      '<div class="chat-foot">' +
+      (hasGoods
+        ? '<span class="rounds">议价 ' + used + "/" + limit + "</span>" +
+          '<button class="btn ghost sm" data-act="open-bargain"' +
+          (used >= limit ? " disabled" : "") + ">" +
+          (used >= limit ? "已用满 " + limit + " 轮" : "出价议价") + "</button>"
+        : '<span class="rounds">自由话题</span>') +
+      '<span class="hint">' + esc(risk) + "</span></div>" +
+      '<div class="emoji-row" id="emoji-row" hidden>' +
+        EMOJIS.map(function (e) { return '<button data-emoji="' + e + '">' + e + "</button>"; }).join("") +
+      "</div>" +
+      '<div class="chat-toolbar">' +
+        '<button class="tb-ico" data-act="chat-emoji" aria-label="表情">🙂</button>' +
+        '<input id="chat-in" placeholder="说点什么…（Enter 发送）" maxlength="300" ' +
+          'aria-label="输入消息">' +
+        '<button class="send" data-chat-send>发送</button>' +
+      "</div></div>";
+  }
+
+  function renderChat(sel, page) {
+    var head = page ? page.head : sel;
+    var messages = page ? page.messages : [];
+    var verified = page ? page.counterpartVerified : true;
+    var used = page ? page.myBargainUsed : 0;
+    var limit = page ? page.bargainLimit : 3;
+    var name = head ? head.peerName : "";
+    var pid = head ? head.peerId : "";
+
+    /* 桌面双栏：左侧常驻会话列表（<720px 由 CSS 隐藏），右侧对话区。
+       IM 惯例（微信网页版/Telegram Web）：列表常驻，就不存在「怎么返回」的问题。 */
+    var side = '<aside class="chat-side">' +
+      '<div class="cs-head"><b>消息</b><span>' + chatCache.list.length + " 个会话</span></div>" +
+      '<div class="cs-list">' +
+        chatCache.list.map(function (c) { return convRowHtml(c, c.id === sel.id); }).join("") +
+      "</div></aside>";
+
+    shell(
+      '<div class="chat-wrap">' + side +
+      '<div class="chat-main">' +
+        '<div class="chat-top">' +
+          '<button class="back" data-nav="#/messages" aria-label="返回消息列表"><span class="bk-ico">' + ICONS.back + '</span><span class="bk-txt">返回</span></button>' +
+          '<div class="ct-main">' + avatarHtml(name, pid, "sm") +
+            '<div class="ct-name"><b>' + esc(name) + "</b><span>" +
+              (head && head.peerOnline ? "在线" : "离线") +
+              (head && head.peerCampus ? " · " + esc(head.peerCampus) : "") +
+            "</span></div></div>" +
+          (pid ? '<button class="ct-home" data-nav="#/seller/' + esc(pid) + '">主页 ›</button>' : "") +
+        "</div>" +
+        chatCtxHtml(sel) +
+        (!verified
+          ? '<div class="chat-tip"><span>对方还没有完成学生认证，站内信请只用于约见面</span></div>'
+          : "") +
+        '<div class="chat-body" id="chat-body">' + chatBodyHtml(messages, head, sel) + "</div>" +
+        chatDockHtml(sel, used, limit, verified) +
+      "</div></div>",
+      { noTab: true, noTop: true, raw: true, search: false });
+
+    var box = document.getElementById("chat-body");
+    if (box) box.scrollTop = box.scrollHeight;
+    var inp = document.getElementById("chat-in");
+    if (inp) inp.focus();
+    startChatPoll();
+  }
+
+  /* ---------- 聊天轮询（5 秒） ----------
+     为什么用轮询而不是 WebSocket：本项目的部署形态是一个 jar 单机跑，
+     轮询不需要额外协议与服务端连接管理；消息量小，5 秒延迟对「约面交」的场景够用。
+     离开会话页 / 标签页不可见时都不发请求。 */
+  function stopChatPoll() {
+    if (ui.chatTimer) {
+      clearInterval(ui.chatTimer);
+      ui.chatTimer = null;
+    }
+  }
+
+  function startChatPoll() {
+    stopChatPoll();
+    ui.chatTimer = setInterval(function () {
+      if (!ui.chatId || document.hidden) return;
+      if (location.hash.indexOf("#/chat") !== 0) { stopChatPoll(); return; }
+
+      api.conversations.messages(ui.chatId).then(function (page) {
+        if (location.hash.indexOf("#/chat") !== 0 || !ui.chatId) return;
+        var prev = chatCache.page;
+        var prevLast = prev && prev.messages && prev.messages.length
+          ? prev.messages[prev.messages.length - 1].id : null;
+        var nowLast = page.messages && page.messages.length
+          ? page.messages[page.messages.length - 1].id : null;
+        chatCache.page = page;
+        if (prevLast === nowLast) return;   // 没有新消息就不动 DOM（不打断正在输入/翻记录）
+
+        var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0] || {};
+        var box = document.getElementById("chat-body");
+        if (!box) return;
+        var stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        box.innerHTML = chatBodyHtml(page.messages, page.head, sel);
+        if (stick) box.scrollTop = box.scrollHeight;
+        refreshBadges();
+      }).catch(function () {
+        // 轮询失败静默：网络抖一下就弹 toast 会很吵，下一拍再试
+      });
+    }, 5000);
+  }
+
+  /** 会话里的金额（BigDecimal 过来的纯数字）——统一走「整数不带小数、0 显示 0」的口径 */
+  function money2(v) {
+    if (v == null || v === "") return "—";
+    var n = Number(v);
+    if (!isFinite(n)) return esc(v);
+    return Number.isInteger(n)
+      ? '<span class="cur">¥</span>' + n
+      : '<span class="cur">¥</span>' + n.toFixed(2);
+  }
+
+  function loadMessages(convId, token) {
+    return api.conversations.messages(convId).then(function (page) {
+      if (token !== renderToken) return;
+      chatCache.page = page;
+      refreshBadges();
+      renderChat(chatCache.list.filter(function (c) { return c.id === convId; })[0] || {}, page);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "私聊", noTab: true, search: false, back: "#/messages" });
+    });
+  }
+
+  function doSend() {
+    var input = document.getElementById("chat-in");
+    if (!input) return;
+    var txt = (input.value || "").trim();
+    if (!txt) return;
+    var token = renderToken;
+    api.conversations.send(ui.chatId, txt).then(function () {
+      var box = document.getElementById("chat-body");
+      var stick = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 90);
+      input.value = "";
+      return loadMessages(ui.chatId, token).then(function () {
+        var el2 = document.getElementById("chat-in");
+        if (el2) el2.focus();
+        var b2 = document.getElementById("chat-body");
+        /* 只有当用户本来就在底部时才自动滚到底，别把正在翻记录的人拽走 */
+        if (b2 && stick) b2.scrollTop = b2.scrollHeight;
+      });
+    }).catch(function (e) { fail(e, "发送失败"); });
+  }
+
+  function openBargain() {
+    var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0];
+    if (!sel) return;
+    var mask = el('<div class="modal-mask"></div>');
+    function render(msg) {
+      mask.innerHTML = '<div class="modal"><h3>出价议价</h3>' +
+        '<div class="m-sub">围绕「' + esc(sel.goodsTitle || "这件商品") + "」出价" +
+        (sel.goodsPrice != null ? "，挂牌 " + money2(sel.goodsPrice) : "") +
+        "。议价 3 轮上限（BR13），达成后按此价下单，不会自动成交（Q06）。</div>" +
+        '<div class="field" data-f="bp"><label>你的出价（元）</label>' +
+        '<input id="bg-price" type="number" min="0" placeholder="不能高于挂牌价"><div class="emsg"></div></div>' +
+        (msg ? '<div class="err-detail">' + esc(msg) + "</div>" : "") +
+        '<button class="btn fill" style="width:100%" data-bg-go>发出这轮出价</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-bg-x>取消</button></div></div>';
+    }
+    render("");
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      if (ev.target.closest("[data-bg-x]")) { mask.remove(); return; }
+      if (ev.target.closest("[data-bg-go]")) {
+        var raw = document.getElementById("bg-price").value;
+        var p = Number(raw);
+        if (raw === "" || !isFinite(p) || p < 0) {
+          var b = document.querySelector('[data-f="bp"]');
+          b.classList.add("err");
+          b.querySelector(".emsg").textContent = "请填一个不小于 0 的出价";
+          return;
+        }
+        api.conversations.bargain(ui.chatId, p).then(function () {
+          mask.remove();
+          toast("第 " + (chatCache.page ? chatCache.page.myBargainUsed + 1 : 1) + " 轮出价已发出");
+          loadMessages(ui.chatId, renderToken);
+        }).catch(function (e) {
+          // 409 = 轮次用满或状态冲突；400 = 高于挂牌价。原因都原样说清楚
+          render(e.message);
+        });
+      }
+    });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
