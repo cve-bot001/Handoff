@@ -2233,5 +2233,444 @@
   }
 
   /* ============================================================
+   * 十一、个人中心（P14）＋ 四个独立子页
+   *   2026-11-17：这四块原来是个人中心里的四个页签 —— 一页里既放资料又放列表，
+   *   切页签滚动位置跟着乱，「返回」也说不清该退回哪。现在拆成四条独立路由：
+   *     #/me            总览（资料卡 ＋ 四个数字 ＋ 四个入口 ＋ 更多）
+   *     #/me/publish    我的发布（状态筛选 ＋ 上下架/编辑/删除/补图）
+   *     #/me/orders     我的订单（角色 ＋ 五档状态）
+   *     #/me/favs       我的收藏（卡片墙，失效项也保留）
+   *     #/me/credit     信誉明细（分数卡 ＋ 流水 ＋ 评价）
+   * ============================================================ */
+  var ME_PAGES = {
+    publish: { path: "#/me/publish", name: "我的发布" },
+    orders: { path: "#/me/orders", name: "我的订单" },
+    favs: { path: "#/me/favs", name: "我的收藏" },
+    credit: { path: "#/me/credit", name: "信誉明细" }
+  };
+
+  /** /api/me 的聚合结果缓存一次：顶栏头像、角标、四个数字都吃它 */
+  function meData() {
+    return S.meView ? Promise.resolve(S.meView) : api.me.view().then(function (v) {
+      S.meView = v; S.me = v.user; S.badges = { m: v.unreadMessages, n: v.unreadNotices };
+      return v;
+    });
+  }
+
+  function viewMe() {
+    if (!S.me) { nav("#/me"); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在加载个人中心…"), { title: "个人中心", search: false });
+
+    meData().then(function (v) {
+      if (token !== renderToken) return;
+      var u = v.user, st = v.stats || {};
+      var rep = u.reputation == null ? "—" : u.reputation;
+
+      var head =
+        '<div class="me-head">' + avatarHtml(u.nickname, u.id, "lg") +
+        '<div class="who"><b>' + esc(u.nickname) + "</b>" +
+        '<div class="sub">' +
+        (u.verify === "verified"
+          ? '<span class="tag ok">' + esc(u.verifyLabel) + (u.studentNo ? " · 学号 " + esc(u.studentNo) : "") + "</span>"
+          : '<span class="tag warn">' + esc(u.verifyLabel) + "（发布/私聊前需认证）</span>") +
+        "<span>" + esc(u.campus) + "</span></div>" +
+        '<div class="sub">' + repBadge({ reputation: u.reputation, level: u.level }) + "</div></div>" +
+        '<button class="me-set" data-nav="#/settings" aria-label="设置" title="设置">⚙️</button></div>';
+
+      /* 四个数字本身就是入口：点「收藏」直接进收藏页，不用再去下面找 */
+      var stats = '<div class="me-stats">' +
+        '<button class="st" data-nav="#/me/publish"><b>' + (st.onSale || 0) + "</b><span>在售</span></button>" +
+        '<button class="st" data-nav="#/me/orders"><b>' + (st.doneOrders || 0) + "</b><span>完成交易</span></button>" +
+        '<button class="st" data-nav="#/me/favs"><b>' + (st.favorites || 0) + "</b><span>收藏</span></button>" +
+        '<button class="st" data-nav="#/me/credit"><b>' + rep + "</b><span>信誉分</span></button></div>";
+
+      var hub = [
+        ["publish", "📦", (st.onSale || 0) + " 件在售"],
+        ["orders", "🧾", (st.doneOrders || 0) + " 笔已完成"],
+        ["favs", "♡", (st.favorites || 0) + " 件收藏"],
+        ["credit", "★", "信誉分 " + rep]
+      ].map(function (x) {
+        /* 竖版卡：图标与箭头一行，名称与实情在下。横版在宽屏上会空出一大段 */
+        return '<button class="hub-card" data-nav="' + ME_PAGES[x[0]].path + '">' +
+          '<span class="hc-top"><span class="hc-ic">' + x[1] + "</span>" +
+            '<span class="hc-go" aria-hidden="true">→</span></span>' +
+          '<span class="hc-t"><b>' + ME_PAGES[x[0]].name + "</b><i>" + x[2] + "</i></span>" +
+        "</button>";
+      }).join("");
+
+      var menu = '<div class="sect">更多</div><div class="menu">' +
+        '<div class="mi" data-act="verify"><span class="ic">🏫</span>学生认证<span class="sub">' +
+        esc(u.verifyLabel) + (u.joined ? " · " + esc(u.joined) + " 加入" : "") + "</span></div>" +
+        (S.me.id ? '<div class="mi" data-nav="#/seller/' + esc(S.me.id) + '">我的主页（别人看到的我）<span class="sub">›</span></div>' : "") +
+        '<div class="mi" data-nav="#/settings"><span class="ic">⚙️</span>设置<span class="sub">账号 · 通知 · 隐私</span></div>' +
+        '<div class="mi" data-act="stub"><span class="ic">🛡️</span>管理端<span class="sub">与用户端隔离（BR16）· 本版未实现</span></div>' +
+        '<div class="mi" data-act="logout"><span class="ic">🚪</span>退出登录<span class="sub">›</span></div>' +
+        "</div>";
+
+      shell(head + stats + '<div class="sect">我的</div><div class="me-hub">' + hub + "</div>" + menu,
+        { title: "个人中心", search: false });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "个人中心", search: false });
+    });
+  }
+
+  /** 四个子页共用一套壳：先确认身份、拿聚合数据（顶栏与角标要用），再交给各自的 loader 画内容 */
+  function viewMeSub(key) {
+    var p = ME_PAGES[key];
+    if (!S.me) { nav(p.path); return; }
+    var token = ++renderToken;
+    /* 面包屑第一格写「个人中心」而不是「首页」：返回键与它指向同一个地方，读着才不别扭 */
+    var opts = { title: p.name, noTab: true, search: false,
+      crumb: '<button class="cb-back" data-nav="#/me" aria-label="返回个人中心">' +
+          ICONS.back + " 返回</button>" +
+        '<a class="cb-link" data-nav="#/me">个人中心</a>' +
+        '<span class="cb-sep">/</span><span class="cb-cur">' + esc(p.name) + "</span>" };
+
+    shell(blockLoading("正在加载" + p.name + "…"), opts);
+    meData().then(function () {
+      if (token !== renderToken) return;
+      shell('<div id="me-body">' + blockLoading("正在加载…") + "</div>", opts);
+      if (key === "publish") loadMyGoods(token);
+      else if (key === "orders") loadMyOrders(token);
+      else if (key === "favs") loadFavs(token);
+      else loadCredit(api.me.credit(), token);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), opts);
+    });
+  }
+
+  function meBody(html) {
+    var box = document.getElementById("me-body");
+    if (box) box.innerHTML = html;
+  }
+
+  /* 子页顶部的小工具条：左边一句实情（几条、什么口径），右边一个动作 */
+  function msBar(left, right) {
+    return '<div class="ms-bar"><div class="ms-left">' + left + "</div>" +
+      (right || "") + "</div>";
+  }
+
+  /* ---------- 我的发布 ---------- */
+  function loadMyGoods(token) {
+    api.me.goods({ page: 1, size: 50 }).then(function (page) {
+      if (token !== renderToken) return;
+      var items = page.items || [];
+      var counts = {};
+      items.forEach(function (g) { counts[g.status] = (counts[g.status] || 0) + 1; });
+
+      var chips = [["all", "全部"], ["onSale", "在售"], ["needPhoto", "待补图"],
+        ["reserved", "交易中"], ["offShelf", "已下架"]].map(function (f) {
+        var n = f[0] === "all" ? items.length : (counts[f[0]] || 0);
+        if (f[0] !== "all" && !n) return "";      // 没有这类就别占位
+        return '<button class="chip' + (ui.myGoodsFilter === f[0] ? " on" : "") +
+          '" data-mygoods-filter="' + f[0] + '">' + f[1] + (n ? " " + n : "") + "</button>";
+      }).join("");
+
+      var bar = msBar('<div class="wfilter">' + chips + "</div>",
+        '<button class="btn sm fill" data-nav="#/publish">＋ 发布闲置</button>');
+
+      var shown = ui.myGoodsFilter === "all"
+        ? items
+        : items.filter(function (g) { return g.status === ui.myGoodsFilter; });
+
+      if (!items.length) {
+        meBody(bar + blockEmpty("📦", "你还没有发布过商品", "发布后可在这里管理上下架、补图与删除",
+          '<button class="btn fill sm" data-nav="#/publish">去发布</button>'));
+        return;
+      }
+      if (!shown.length) {
+        meBody(bar + blockEmpty("🔎", "这个状态下没有商品", "换个筛选看看",
+          '<button class="btn ghost sm" data-mygoods-filter="all">看全部</button>'));
+        return;
+      }
+
+      /* 我的发布卡：三段式。原来是「图 ｜ 正文（含按钮）｜ 价与状态」，
+         手机上一列只剩 160px，标题顶到价格上、三个按钮溢出卡外（2026-11-17 重排）。 */
+      meBody(bar + '<div class="myg-list">' + shown.map(function (g) {
+        var warn = g.status === "needPhoto"
+          ? '<div class="mg-note danger">待补图：' +
+            (g.photoLeft == null ? "72 小时计时中" : "还剩 " + g.photoLeft + " 小时") + "，超时将自动下架（BR07）</div>"
+          : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : "");
+
+        /* 卖家操作：编辑 / 下架或重新上架 / 删除（有进行中订单时后端会 409，前端不藏按钮，让用户知道为什么不行） */
+        var canDown = g.status === "onSale" || g.status === "needPhoto";
+        var acts = '<div class="mg-acts">' +
+          (g.status === "needPhoto"
+            ? '<button class="btn sm fill" data-addimg="' + esc(g.id) + '">补图</button>' : "") +
+          '<button class="btn sm ghost" data-edit-goods="' + esc(g.id) + '">编辑</button>' +
+          (g.status === "offShelf"
+            ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="onSale">重新上架</button>'
+            : (canDown ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="offShelf">下架</button>' : "")) +
+          '<button class="btn sm ghost danger" data-del-goods="' + esc(g.id) + '">删除</button>' +
+          "</div>";
+
+        return '<article class="myg-card" data-nav="#/goods/' + esc(g.id) + '">' +
+          '<div class="mg-mid">' + imgbox(g.cover, "", g.images) +
+            '<div class="mg-b"><b class="mg-t">' + esc(g.title) + "</b>" +
+              '<span class="mg-meta">' + g.views + " 浏览 · " + g.asks + " 人想要 · " + esc(g.catName) + "</span>" +
+              '<div class="mg-prow"><span class="mg-p">' + money(g.priceText) + "</span>" +
+                '<span class="mg-st">' + statusTag(g.status, g.statusLabel) + "</span></div>" +
+            "</div>" +
+          "</div>" + warn + acts + "</article>";
+      }).join("") + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ---------- 我的发布：编辑 / 上下架 / 删除（P9） ---------- */
+
+  function openEditGoods(id) {
+    ui.editId = id;
+    ui.editData = null;
+    nav("#/edit/" + id);
+  }
+
+  /** 列表里直接上下架，不跳详情页；成功后只重画「我的发布」这一块 */
+  function changeGoodsInline(id, status) {
+    api.goods.changeStatus(id, status).then(function () {
+      toast(status === "offShelf" ? "已下架" : "已重新上架");
+      loadMyGoods(renderToken);
+    }).catch(function (e) { fail(e, "改状态失败"); });
+  }
+
+  function confirmDeleteGoods(id) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>删除这件商品？</h3>' +
+      '<div class="m-sub">删除后它会从我的发布、首页和别人的收藏里消失，<b>不能恢复</b>。' +
+      '如果还有进行中的订单，需要先把订单处理完。</div>' +
+      '<button class="btn fill" style="width:100%" id="dg-ok">确认删除</button>' +
+      '<div style="text-align:center;margin-top:10px">' +
+      '<button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.querySelector("#dg-ok").addEventListener("click", function () {
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = "删除中…";
+      api.goods.remove(id).then(function () {
+        mask.remove();
+        toast("已删除");
+        loadMyGoods(renderToken);
+      }).catch(function (e) {
+        mask.remove();
+        fail(e, "删除失败");
+      });
+    });
+  }
+
+  /* ---------- 举报（用户侧，P21 入口） ---------- */
+  var REPORT_REASONS = [
+    ["fake", "虚假描述 / 货不对板"],
+    ["offsitePay", "诱导私下转账"],
+    ["harassment", "骚扰或辱骂"],
+    ["prohibited", "违禁物品"],
+    ["other", "其他"]
+  ];
+
+  function showReportDialog(targetType, targetId) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    var reason = "fake";
+    var what = targetType === "goods" ? "这件商品" : (targetType === "order" ? "这笔订单" : "这个用户");
+
+    mask.innerHTML = '<div class="modal"><h3>举报' + what + "</h3>" +
+      '<div class="m-sub">举报会留档给管理员核实。恶意举报同样会影响你的信誉。</div>' +
+      '<div class="field"><label>原因</label>' +
+      REPORT_REASONS.map(function (r) {
+        return '<label class="radio-row"><input type="radio" name="rp" value="' + r[0] + '"' +
+          (reason === r[0] ? " checked" : "") + ">" + r[1] + "</label>";
+      }).join("") + "</div>" +
+      '<div class="field" data-f="rp-detail"><label>具体情况（5—300 字）</label>' +
+      '<textarea id="rp-detail" maxlength="300" placeholder="发生了什么？涉及哪件商品、哪笔订单、哪个时间点？"></textarea>' +
+      '<div class="emsg"></div></div>' +
+      '<button class="btn fill" style="width:100%" id="rp-ok">提交举报</button>' +
+      '<div style="text-align:center;margin-top:10px">' +
+      '<button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+
+    mask.addEventListener("change", function (ev) {
+      if (ev.target.name === "rp") reason = ev.target.value;
+    });
+
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("#rp-ok");
+      if (!btn) return;
+      var detail = (document.getElementById("rp-detail").value || "").trim();
+      var box = mask.querySelector('[data-f="rp-detail"]');
+      if (detail.length < 5) {
+        box.classList.add("err");
+        box.querySelector(".emsg").textContent = "请至少写 5 个字说明情况";
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.me.report(targetType, targetId, reason, detail).then(function () {
+        mask.remove();
+        toast("举报已提交，管理员核实后会处理");
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交举报";
+        box.classList.add("err");
+        box.querySelector(".emsg").textContent = e.message || "提交失败，请稍后再试";
+      });
+    });
+  }
+
+  function loadMyOrders(token) {
+    api.orders.list(ui.orderRole).then(function (list) {
+      if (token !== renderToken) return;
+
+      var counts = {};
+      list.forEach(function (o) { counts[o.status] = (counts[o.status] || 0) + 1; });
+      var shown = ui.orderStatus === "all"
+        ? list
+        : list.filter(function (o) { return o.status === ui.orderStatus; });
+
+      var bar0 = msBar("<b>" + list.length + "</b> 笔订单 · " +
+        (ui.orderRole === "all" ? "买到的和卖出的都在这里"
+          : (ui.orderRole === "buyer" ? "只看我买到的" : "只看我卖出的")), "");
+
+      /* 身份用分段控件（三个固定选项），状态用可横滑的标签条：
+         手机上两组 chip 叠着会吃掉半屏，状态还有 6 个，只能换行（2026-11-17）。 */
+      var roleBar = '<div class="of-roles">' +
+        [["all", "全部"], ["buyer", "我买到的"], ["seller", "我卖出的"]].map(function (r) {
+          return '<button class="' + (ui.orderRole === r[0] ? "on" : "") +
+            '" data-order-role="' + r[0] + '">' + r[1] + "</button>";
+        }).join("") + "</div>";
+
+      var stBar = '<div class="of-stats">' +
+        [["all", "全部"], ["pendingPay", "待付款"], ["pendingMeet", "待面交"],
+         ["pendingReceive", "待收货"], ["done", "已完成"], ["canceled", "已取消"]].map(function (s) {
+          var n = s[0] === "all" ? list.length : (counts[s[0]] || 0);
+          return '<button class="chip' + (ui.orderStatus === s[0] ? " on" : "") +
+            '" data-order-status="' + s[0] + '">' + s[1] +
+            (n ? " " + n : "") + "</button>";
+        }).join("") + "</div>";
+      var bar = bar0 + '<div class="ord-filters">' + roleBar + stBar + "</div>";
+
+      if (!list.length) {
+        meBody(bar + blockEmpty("🧾", "还没有订单", "去首页挑一件，或在商品详情点「立即购买」"));
+        return;
+      }
+      if (!shown.length) {
+        meBody(bar + blockEmpty("🔎", "这个状态下没有订单", "换个状态看看，或者点「全部」"));
+        return;
+      }
+
+      /* 订单卡：三段式。原来是「图 ｜ 正文 ｜ 侧栏（价＋状态＋两个按钮）」一行塞四样东西，
+         手机上一列只剩 120px，标题断成四行、按钮挤成两个小方块（2026-11-17 重排）。 */
+      meBody(bar + '<div class="ord-list">' + shown.map(function (o) {
+        var sub = o.status === "pendingMeet"
+          ? esc(o.meetPlace || "—") + " · " + (o.escrowed ? "资金已托管（模拟）" : "未托管") +
+            " · 对方手机 " + esc(o.contactPhone || "—")
+          : o.status === "pendingReceive" ? esc(o.pendingHint || o.meetPlace || "—")
+          : o.status === "canceled" ? esc(o.cancelReason || "已取消")
+          : esc(o.meetPlace || "—");
+        var acts = (o.actionPrimary ? '<button class="btn sm fill" data-order-act="' + esc(o.id) + '" data-what="' +
+            esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
+          (o.actionSecondary ? '<button class="btn sm ghost" data-order-act="' + esc(o.id) + '" data-what="' +
+            esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "");
+        return '<article class="ord-card" data-nav="#/order/' + esc(o.id) + '">' +
+          '<div class="oc-top">' +
+            '<span class="oc-id">' + esc(o.id) + "</span>" +
+            '<span class="oc-role">' + (o.role === "buyer" ? "我买到的" : "我卖出的") + "</span>" +
+            '<span class="oc-date">' + esc(o.createdAt) + "</span>" +
+            '<span class="oc-st">' + statusTag(o.status, o.statusLabel, "order") + "</span>" +
+          "</div>" +
+          '<div class="oc-mid">' + imgbox(o.goodsCover) +
+            '<div class="oc-b"><b class="oc-t">' + esc(o.goodsTitle) + "</b>" +
+            '<span class="oc-meta">对方 ' + esc(o.peerName) + "</span>" +
+            '<span class="oc-note">' + sub + "</span></div>" +
+          "</div>" +
+          '<div class="oc-foot">' +
+            '<div class="oc-p">' + money(o.amountText) + '<i>模拟</i></div>' +
+            '<div class="oc-acts">' + acts + "</div>" +
+          "</div></article>";
+      }).join("") + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ---------- 我的收藏：卡片墙 ----------
+     收藏是「我在看什么」，不是「我买过什么」，所以走商品卡的形状；
+     失效项也留着（灰掉 ＋ 一行说明），不悄悄消失。 */
+  function loadFavs(token) {
+    api.me.favorites().then(function (list) {
+      if (token !== renderToken) return;
+      var deadN = list.filter(function (g) { return g.status !== "onSale"; }).length;
+
+      if (!list.length) {
+        meBody(blockEmpty("🤍", "还没有收藏", "在商品详情点「收藏」就会出现在这里",
+          '<button class="btn fill sm" data-nav="#/home">去逛逛</button>'));
+        return;
+      }
+
+      var bar = msBar("共 <b>" + list.length + "</b> 件收藏" +
+        (deadN ? ' · 其中 <b>' + deadN + "</b> 件已失效" : ""),
+        '<span class="ms-hint">失效的商品也保留，方便回头找</span>');
+
+      meBody(bar + '<div class="fav-grid">' + list.map(function (g) {
+        var off = g.status !== "onSale";
+        return '<button class="fav-card' + (off ? " off" : "") + '" data-nav="#/goods/' + esc(g.id) + '">' +
+          '<span class="fc-art">' + imgbox(g.cover) +
+            (off ? '<span class="fc-dead">已失效（' + esc(g.statusLabel) + '）</span>' : "") + "</span>" +
+          '<span class="fc-b"><b class="fc-t">' + esc(g.title) + "</b>" +
+            '<i class="fc-m">' + (off ? "商品还在，可点进去看"
+              : esc(g.catName) + " · " + esc(g.sellerName)) + "</i>" +
+            (off ? "" : '<span class="fc-p price">' + money(g.priceText) + "</span>") +
+          "</span></button>";
+      }).join("") + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ---------- 信誉明细：一张分数卡 ＋ 流水 ＋ 评价 ----------
+     流水原来是「每条一个 .row」，每行都带描边与硬投影，四行看下来像叠了四层纸；
+     现在收成「一张纸 ＋ 虚线分隔」，空状态也从一个大方块换成一行小字。 */
+  function loadCredit(promise, token) {
+    promise.then(function (c) {
+      if (token !== renderToken) return;
+
+      var ledger = (c.ledger || []).map(function (l) {
+        var plus = l.delta >= 0;
+        return '<div class="led-row">' +
+          '<div class="lr-b"><b>' + esc(l.item) + "</b>" +
+            '<span class="lr-t">' + esc(l.atText) + "</span></div>" +
+          '<span class="lr-d ' + (plus ? "up" : "down") + '">' + (plus ? "+" : "") + l.delta + "</span>" +
+        "</div>";
+      }).join("");
+
+      var revs = (c.reviews || []).map(function (r) {
+        return '<div class="led-row rev">' +
+          '<div class="lr-b">' +
+            '<b class="lr-stars">' + "★".repeat(r.stars) +
+              '<i>' + "★".repeat(5 - r.stars) + "</i></b>" +
+            (r.text ? '<span class="lr-text">' + esc(r.text) + "</span>" : "") +
+            '<span class="lr-t">' + esc(r.fromName) + " · " + esc(r.atText) + "</span></div>" +
+        "</div>";
+      }).join("");
+
+      var empt = function (txt) { return '<div class="list-empty">' + txt + "</div>"; };
+
+      var score =
+        '<div class="ms-score">' +
+          '<div class="sc-num"><b>' + (c.reputation == null ? "—" : c.reputation) + "</b><i>分</i></div>" +
+          '<div class="sc-t"><b>' + esc(c.level || "暂无等级") + "</b>" +
+            "<span>" + esc(c.note || "") + "</span></div>" +
+        "</div>";
+
+      meBody(score +
+        '<div class="sect">信誉流水（' + (c.ledger || []).length + "）</div>" +
+        '<div class="led-card">' +
+          (ledger || empt("还没有流水 —— 完成第一笔交易就会有了")) + "</div>" +
+        '<div class="sect">收到的评价（' + (c.reviews || []).length + "）</div>" +
+        '<div class="led-card">' +
+          (revs || empt(c.reputation == null
+            ? "还没有评价 —— 完成第一笔交易后就会有了"
+            : "还没有同学给你留评价")) + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
