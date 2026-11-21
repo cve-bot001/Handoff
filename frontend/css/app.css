@@ -1781,3 +1781,253 @@ a { color: var(--primary-700); text-decoration: none; }
 
 
 /* ============================================================
+ * 个人中心（P14）＋ 四个子页　2026-11-17
+ *   原来「我的发布/订单/收藏/信誉」是个人中心里的四个页签：
+ *   一页里既放资料又放列表，切页签滚动位置跟着乱，「返回」也说不清退回哪。
+ *   现在总览只做总览（资料卡 ＋ 可点的四个数字 ＋ 四张入口卡），
+ *   四个子页各有自己的工具条（.ms-bar）和内容形状。
+ * ============================================================ */
+/* 四个数字变成入口：按钮外观要清干净，只留 hover 底色 */
+.me-stats .st {
+  cursor: pointer; background: none; border: 0; border-radius: 0;
+  color: inherit; font: inherit; transition: background var(--ease);
+}
+.me-stats .st:hover { background: var(--bg); }
+.me-stats .st:active { background: var(--sunken); }
+
+/* 四张入口卡：图标 ＋ 名称 ＋ 一句实情 ＋ 箭头 */
+.me-hub { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.hub-card {
+  display: flex; flex-direction: column; gap: 9px; text-align: left; cursor: pointer;
+  padding: 12px 13px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--r-card); box-shadow: var(--sh-card);
+  transition: transform var(--ease), box-shadow var(--ease), border-color var(--ease), background var(--ease);
+}
+.hc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.hc-ic {
+  flex: none; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center;
+  font-size: 17px; line-height: 1; background: var(--bg); border-radius: 10px;
+}
+.hc-t { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.hc-t b { font-size: 14px; font-weight: 700; }
+.hc-t i {
+  font-style: normal; font-size: 11.5px; color: var(--text3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hc-go { margin-left: auto; flex: none; color: var(--text3); font-size: 14px; }
+.hub-card:hover { border-color: var(--primary); }
+
+@media (min-width: 720px) {
+  /* 宽屏排四张：一张卡 165px 左右，竖版正好，不必再留横版的空段 */
+  .me-hub { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .hub-card { padding: 14px 15px; gap: 10px; }
+  .hc-ic { width: 40px; height: 40px; font-size: 19px; }
+  .hc-t b { font-size: 14.5px; }
+  .hc-t i { font-size: 12px; }
+}
+
+/* 子页顶部工具条 */
+.ms-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin: 0 0 12px;
+}
+.ms-left { font-size: 12.5px; color: var(--text2); }
+.ms-left b { font-size: 15px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+.ms-hint { font-size: 11.5px; color: var(--text3); }
+
+/* 我的收藏：卡片墙 */
+.fav-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.fav-card {
+  display: flex; flex-direction: column; overflow: hidden; padding: 0;
+  text-align: left; cursor: pointer; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--r-card); box-shadow: var(--sh-card);
+  transition: transform var(--ease), box-shadow var(--ease);
+}
+.fc-art { position: relative; display: block; aspect-ratio: 1 / 1; overflow: hidden; }
+.fc-art .imgbox { width: 100%; height: 100%; border-radius: 0; }
+/* 已失效：图压暗一点（还看得清是什么），失效原因做成图上一枚小贴纸 ——
+   原来整图盖一层米白遮罩，商品几乎看不见了 */
+.fav-card.off .fc-art .imgbox { opacity: .5; filter: grayscale(.45); }
+.fc-dead {
+  position: absolute; left: 8px; top: 8px;
+  font-size: 10.5px; font-weight: 800; line-height: 17px;
+  color: var(--text); background: rgba(250, 245, 236, .95);
+  border: 1.5px solid var(--text); border-radius: 999px; padding: 0 8px;
+}
+.fc-b { display: flex; flex-direction: column; gap: 2px; padding: 9px 10px 11px; }
+.fc-t {
+  font-size: 13px; font-weight: 700; line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.fc-m { font-style: normal; font-size: 11px; color: var(--text3); }
+.fc-p { margin-top: 2px; font-size: 15px; font-weight: 800; }
+.fav-card.off { opacity: .72; }
+
+@media (min-width: 720px) {
+  .fav-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .fc-t { font-size: 14px; }
+}
+@media (min-width: 1080px) {
+  .fav-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+/* 信誉明细：一张分数卡 */
+.ms-score {
+  display: flex; align-items: center; gap: 16px;
+  padding: 16px 18px; margin-bottom: 6px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card);
+}
+.sc-num { display: flex; align-items: baseline; gap: 2px; }
+.sc-num b { font-size: 38px; font-weight: 800; line-height: 1; letter-spacing: -1.5px; }
+.sc-num i { font-style: normal; font-size: 12px; color: var(--text3); }
+.sc-t { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sc-t b { font-size: 14px; font-weight: 700; }
+.sc-t span { font-size: 12px; color: var(--text2); line-height: 1.55; }
+
+/* 我的订单：筛选条 ＋ 三段式订单卡 */
+.ord-filters { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+/* 身份：分段控件，三个固定选项 */
+.of-roles {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
+  padding: 3px; background: var(--sunken);
+  border: 1px solid var(--border); border-radius: 11px;
+}
+.of-roles button {
+  height: 34px; border: 0; border-radius: 8px; background: none;
+  font-size: 13px; font-weight: 600; color: var(--text2); cursor: pointer;
+  transition: background var(--ease), color var(--ease), box-shadow var(--ease);
+}
+.of-roles button.on { background: var(--surface); color: var(--text); box-shadow: var(--sh-card); }
+/* 状态：一行横滑，不换行（6 个标签换行要吃掉两行高度） */
+.of-stats {
+  display: flex; gap: 7px; overflow-x: auto; padding-bottom: 2px;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.of-stats::-webkit-scrollbar { display: none; }
+.of-stats .chip { flex: none; }
+
+.ord-list { display: flex; flex-direction: column; gap: 10px; }
+.ord-card {
+  display: flex; flex-direction: column; cursor: pointer; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card);
+  transition: box-shadow var(--ease), border-color var(--ease);
+}
+/* 顶部单号条：单号 / 身份 / 日期在左，状态在右 */
+.oc-top {
+  display: flex; align-items: center; gap: 7px;
+  padding: 8px 12px; border-bottom: 1px dashed var(--divider);
+  font-size: 11.5px; color: var(--text3);
+}
+.oc-id { font-weight: 700; color: var(--text2); letter-spacing: .02em; }
+.oc-role {
+  font-size: 10.5px; font-weight: 700; color: var(--text2);
+  background: var(--sunken); border-radius: 5px; padding: 1px 6px;
+}
+.oc-date { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-st { margin-left: auto; flex: none; }
+
+.oc-mid { display: flex; gap: 11px; padding: 11px 12px; }
+.oc-mid .imgbox { width: 72px; height: 72px; flex: none; border-radius: 10px; }
+.oc-b { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.oc-t {
+  font-size: 14.5px; font-weight: 700; line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.oc-meta { font-size: 11.5px; color: var(--text2); }
+.oc-note { font-size: 11.5px; color: var(--text3); line-height: 1.5; }
+
+/* 底部：金额在左，操作在右 */
+.oc-foot {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px 11px; border-top: 1px solid var(--divider);
+}
+.oc-p { font-size: 19px; font-weight: 800; letter-spacing: -.4px; }
+.oc-p i { margin-left: 3px; font-style: normal; font-size: 9.5px; font-weight: 600; color: var(--text3); }
+.oc-acts { display: flex; gap: 8px; margin-left: auto; flex: none; }
+.oc-acts .btn { height: 36px; padding: 0 14px; }
+
+@media (min-width: 720px) {
+  .ord-filters { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+  .of-roles { flex: none; width: 300px; }
+  .of-stats { overflow: visible; flex-wrap: wrap; justify-content: flex-end; }
+  .ord-list { gap: 14px; }
+  .oc-mid { padding: 13px 15px; gap: 14px; }
+  .oc-mid .imgbox { width: 84px; height: 84px; }
+  .oc-t { font-size: 15.5px; }
+  .oc-top { padding: 9px 15px; }
+  .oc-foot { padding: 10px 15px 13px; }
+}
+
+/* 我的发布：三段式卡（同订单卡的语言，但图像更大、状态在价位旁） */
+.myg-list { display: flex; flex-direction: column; gap: 10px; }
+.myg-card {
+  display: flex; flex-direction: column; overflow: hidden; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card);
+  transition: box-shadow var(--ease), border-color var(--ease);
+}
+.mg-mid { display: flex; gap: 11px; padding: 11px 12px; }
+.mg-mid .imgbox { width: 78px; height: 78px; flex: none; border-radius: 10px; }
+.mg-b { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.mg-t {
+  font-size: 14.5px; font-weight: 700; line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.mg-meta { font-size: 11.5px; color: var(--text3); }
+.mg-prow { display: flex; align-items: center; gap: 8px; margin-top: auto; }
+.mg-p { font-size: 18px; font-weight: 800; letter-spacing: -.4px; }
+.mg-st { margin-left: auto; flex: none; }
+
+/* 提示行（待补图 / 曾下架）：整条通栏，不挤在正文里 */
+.mg-note { padding: 7px 12px; font-size: 11.5px; color: var(--text2); background: var(--bg); border-top: 1px solid var(--divider); }
+.mg-note.danger { color: var(--danger); }
+
+/* 操作：整宽一行，按钮平分（手机上 4 个也放得下） */
+.mg-acts { display: flex; gap: 7px; padding: 9px 12px 11px; border-top: 1px solid var(--divider); }
+.mg-acts .btn { flex: 1; height: 36px; padding: 0 8px; font-size: 13px; }
+
+@media (min-width: 720px) {
+  .myg-list { gap: 14px; }
+  .mg-mid { padding: 13px 15px; gap: 14px; }
+  .mg-mid .imgbox { width: 92px; height: 92px; }
+  .mg-t { font-size: 16px; }
+  .mg-p { font-size: 20px; }
+  .mg-note { padding: 8px 15px; }
+  .mg-acts { justify-content: flex-end; padding: 10px 15px 13px; }
+  .mg-acts .btn { flex: 0 0 auto; min-width: 76px; }
+}
+
+/* 宽屏：订单与发布卡排两列 —— 一行贯满 700px 会让金额与按钮隔得很远 */
+@media (min-width: 900px) {
+  .ord-list, .myg-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .ord-card, .myg-card { align-self: start; }
+}
+
+/* 信誉明细：一张纸里的流水（行间虚线，不再每条一个描边盒子） */
+.led-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-card); box-shadow: var(--sh-card); overflow: hidden;
+}
+.led-row {
+  display: flex; align-items: center; gap: 12px; padding: 11px 14px;
+}
+.led-row + .led-row { border-top: 1px dashed var(--divider); }
+.lr-b { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.lr-b b { font-size: 14px; font-weight: 600; line-height: 1.4; }
+.lr-t { font-size: 11.5px; color: var(--text3); }
+.lr-d { flex: none; font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.lr-d.up { color: var(--ok); }
+.lr-d.down { color: var(--danger); }
+/* 评价：星星一行、正文一行、落款一行 */
+.led-row.rev { align-items: flex-start; }
+.lr-stars { font-size: 13px; letter-spacing: 1px; color: var(--amber-deep); }
+.lr-stars i { font-style: normal; color: var(--border); }
+.lr-text { font-size: 13.5px; color: var(--text2); line-height: 1.6; }
+
+/* 列表里的空状态：一行小字，不占一整块高度 */
+.list-empty {
+  padding: 26px 14px; text-align: center;
+  font-size: 12.5px; color: var(--text3);
+}
