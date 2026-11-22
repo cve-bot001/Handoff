@@ -2672,5 +2672,419 @@
   }
 
   /* ============================================================
+   * 十一（续）、设置（P18）
+   *   四组设置：账号 / 通知 / 隐私 / 关于 + 危险区。
+   *   通知与手机号可见范围写服务端 users 表；换设备登录仍然生效。
+   *   注销采用匿名化：有进行中订单会被 409 拦住，成功后清会话回登录页。
+   * ============================================================ */
+  var settingsView = null;
+
+  function viewSettings() {
+    if (!S.me) { nav("#/settings"); return; }
+    var token = ++renderToken;
+    var viewP = S.meView ? Promise.resolve(S.meView) : api.me.view().then(function (v) {
+      S.meView = v; S.me = v.user;
+      S.badges = { m: v.unreadMessages, n: v.unreadNotices };
+      return v;
+    });
+
+    shell(blockLoading("正在加载设置…"), { title: "设置", back: "#/me", search: false });
+    Promise.all([viewP, api.me.settings()]).then(function (rs) {
+      if (token !== renderToken) return;
+      settingsView = { view: rs[0], settings: rs[1] };
+      paintSettings(settingsView);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "设置", back: "#/me", search: false });
+    });
+  }
+
+  function paintSettings(v) {
+    var view = (v && v.view) || { user: S.me };
+    var u = view.user || S.me;
+    var s = (v && v.settings) || {
+      notifyMessage: true, notifyOrder: true, notifySystem: true,
+      phoneVisibility: "deal", campus: u.campus, activeOrders: 0
+    };
+    var n = { message: s.notifyMessage, order: s.notifyOrder, system: s.notifySystem };
+    var allOff = !n.message && !n.order && !n.system;
+    var active = s.activeOrders || 0;
+    var campus = s.campus || u.campus || "—";
+
+    function srow(o) {
+      return '<div class="set-row' + (o.cls ? " " + o.cls : "") + '">' +
+        (o.ic ? '<span class="sr-ic">' + o.ic + "</span>" : "") +
+        '<div class="sr-main"><b>' + o.title + "</b>" + (o.sub ? "<span>" + o.sub + "</span>" : "") + "</div>" +
+        (o.right || "") + "</div>";
+    }
+    function sw(key, label, desc) {
+      var on = !!n[key];
+      return '<div class="set-row"><div class="sr-main"><b>' + label + "</b><span>" + desc + "</span></div>" +
+        '<button class="sw' + (on ? " on" : "") + '" role="switch" aria-checked="' + on +
+        '" aria-label="' + label + '" data-pref="' + key + '"></button></div>';
+    }
+
+    var verify = u.verify === "verified"
+      ? '<span class="tag ok">' + esc(u.verifyLabel || "已认证") + "</span>"
+      : '<span class="tag warn">' + esc(u.verifyLabel || "未认证") + "</span>";
+
+    var account =
+      '<div class="set-group"><div class="set-gt">账号</div><div class="set-card">' +
+      srow({
+        ic: "📱", title: "手机号",
+        sub: "用于登录与找回账号，这里只显示脱敏号码",
+        right: '<span class="sr-val">' + esc(u.phone || "—") + "</span>"
+      }) +
+      srow({
+        ic: "🏫", title: "校区",
+        sub: "校园面交范围" + (active > 0 ? "；有 " + active + " 笔进行中的订单，面交地点按原约定" : ""),
+        right: '<span class="sr-val" style="display:flex;align-items:center;gap:8px">' +
+          esc(campus) + '<button class="btn sm ghost" data-act="edit-campus">修改</button></span>'
+      }) +
+      srow({
+        ic: "🎓", title: "学生认证",
+        sub: (u.studentNo ? "学号 " + esc(u.studentNo) + " · " : "") +
+          (u.grade || u.major ? esc((u.grade || "") + " " + (u.major || "")).trim() : "认证后才能在站内发布与私聊"),
+        right: '<span class="sr-val" style="display:flex;align-items:center;gap:8px">' + verify +
+          (u.verify === "verified" ? "" : '<button class="btn sm fill" data-act="verify">去认证</button>') +
+          "</span>"
+      }) +
+      srow({
+        ic: "🕘", title: "加入时间",
+        sub: "账号创建时间",
+        right: '<span class="sr-val">' + esc(u.joined || "—") + "</span>"
+      }) +
+      "</div></div>";
+
+    var notify =
+      '<div class="set-group"><div class="set-gt">通知</div>' +
+      (allOff
+        ? '<div class="banner neutral" style="margin-bottom:10px"><span>·</span><span><b>已关闭全部通知</b>可能错过订单动态。需要时随时可以再打开。</span></div>'
+        : "") +
+      '<div class="set-card">' +
+      sw("message", "新消息", "有人给你发私聊或议价时提醒") +
+      sw("order", "订单动态", "待付款、待面交、待收货等状态变化") +
+      sw("system", "系统通知", "认证结果、举报处置等站内通知") +
+      "</div>" +
+      '<div class="set-note">开关已保存到账号，换设备登录仍然生效；站内提醒的实际推送范围以系统能力为准。</div></div>';
+
+    var visOpts = [
+      ["deal", "交易达成后可见", "默认：订单进入「待面交」后，买卖双方互看手机号"],
+      ["campus", "仅认证同校可见", "只有同校且已认证的同学能看到你的号码"],
+      ["none", "不公开", "其余场景不展示；交易达成后仍按 BR12 向对方公开"]
+    ];
+    var privacy =
+      '<div class="set-group"><div class="set-gt">隐私</div><div class="set-card">' +
+      '<div class="set-row"><div class="sr-main"><b>手机号可见范围</b>' +
+      "<span>偏好已保存到账号；任何选项都不影响订单达成后交易双方互看（BR12）</span></div></div>" +
+      '<div class="vis-opts">' + visOpts.map(function (o) {
+        var on = s.phoneVisibility === o[0];
+        return '<button class="vis-opt' + (on ? " on" : "") + '" data-vis="' + o[0] + '">' +
+          '<span class="radio"></span><span class="vt"><b>' + o[1] + "</b><i>" + o[2] + "</i></span></button>";
+      }).join("") + "</div></div></div>";
+
+    var about =
+      '<div class="set-group"><div class="set-gt">关于</div><div class="set-card">' +
+      srow({ ic: "📦", title: "版本", sub: "同窗集 · 校园二手交易平台", right: '<span class="sr-val">v1.0.0</span>' }) +
+      '<button class="set-row as-btn" data-act="show-agreement"><span class="sr-ic">📄</span>' +
+      '<div class="sr-main"><b>用户协议</b><span>注册前勾选的那一份，可随时回看</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn" data-act="show-privacy"><span class="sr-ic">🔐</span>' +
+      '<div class="sr-main"><b>隐私政策</b><span>手机号、学号与交易信息的可见范围</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn" data-act="open-feedback"><span class="sr-ic">💬</span>' +
+      '<div class="sr-main"><b>问题反馈</b><span>遇到问题？把页面与时间点告诉我们</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn" data-act="reset-settings"><span class="sr-ic">↺</span>' +
+      '<div class="sr-main"><b>恢复默认设置</b><span>通知开关与手机号可见范围回到默认值</span></div><span class="sr-arrow">›</span></button>' +
+      "</div></div>";
+
+    var danger =
+      '<div class="set-group"><div class="set-gt">账号操作</div><div class="set-card">' +
+      '<button class="set-row as-btn" data-act="logout"><span class="sr-ic">🚪</span>' +
+      '<div class="sr-main"><b>退出登录</b><span>回到登录页，随时可以再登录</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn danger" data-act="delete-account"><span class="sr-ic">⚠️</span>' +
+      '<div class="sr-main"><b>注销账号</b><span>不可逆：账号将匿名化，无法再登录' +
+      (active > 0 ? "（还有 " + active + " 笔进行中订单，暂不可注销）" : "") +
+      "</span></div><span class=\"sr-arrow\">›</span></button>" +
+      "</div></div>";
+
+    shell(
+      '<div class="set-hero"><h1>设置</h1><p>账号资料、通知与隐私偏好</p></div>' +
+      account + notify + privacy + about + danger,
+      { title: "设置", back: "#/me", search: false });
+  }
+
+  function showInfo(title, paras) {
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal agr-modal"><h3>' + esc(title) + "</h3>" +
+      '<div class="agr-body">' + paras.map(function (p) {
+        return "<h4>" + esc(p[0]) + "</h4><p>" + esc(p[1]) + "</p>";
+      }).join("") + "</div>" +
+      '<button class="btn fill" style="width:100%;margin-top:14px" data-act="close-modal">知道了</button></div>';
+    app.appendChild(mask);
+  }
+
+  function showMeetMap() {
+    showInfo("校内面交点地图", [
+      ["图书馆一楼大厅", "最常用：光线好、有座位，适合验书与验数码。约在服务台附近，别在楼梯口挡路。"],
+      ["各宿舍楼下门厅", "大件（桌子、小冰箱、自行车）优先在楼下交易，买家可以直接搬走。"],
+      ["教学楼 A 区门厅", "课间顺路交易的首选；人流大，记得当面验货再付款。"],
+      ["操场看台", "晚上人少时的备选点；不建议单独在偏僻角落交易。"],
+      ["规则提醒", "仅限校内公共地点当面交割，不邮寄、不跑腿（BR04）。交易前先确认对方学生认证状态。"]
+    ]);
+  }
+
+  function showReport() {
+    showInfo("举报与申诉", [
+      ["什么情况可以举报", "虚假描述、货不对板、诱导私下转账、骚扰、违禁物品，或其他违反校园交易公约的行为。"],
+      ["怎么举报", "在商品详情或订单详情联系对方与管理员，并保留聊天记录；也可以到「设置 → 问题反馈」提交订单号、页面与时间点。"],
+      ["处理流程", "管理员核实后会下架商品、驳回举报或冻结账号；涉及资金托管的订单会先暂停划转（模拟）。"],
+      ["本版说明", "管理端（P20—P22）尚未接入用户端，本页只说明举报口径；提交入口目前走问题反馈。"]
+    ]);
+  }
+
+  function showContact() {
+    showInfo("联系我们", [
+      ["项目说明", "同窗集是课程项目，不提供真实客服与资金服务；页面上的支付与托管均为模拟。"],
+      ["问题反馈", "登录后到「设置 → 问题反馈」提交问题描述、页面地址与出现时间，管理员会在工作日内处理。"],
+      ["校园管理员", "如涉及账号安全或线下纠纷，请同时联系所在学院辅导员或校园保卫处。"],
+      ["数据与隐私", "手机号、学号与交易记录的可见范围见《隐私政策》；需要更正信息可通过问题反馈提出。"]
+    ]);
+  }
+
+  function showPrivacy() {
+    var paras = [
+      ["一、我们收集什么", "为完成校园实名交易，同窗集会收集你的手机号、昵称、校区与学号认证信息；商品与订单信息用于撮合交易与售后处理。"],
+      ["二、手机号怎么展示", "手机号默认仅在订单进入「待面交」后向交易对方展示；其余场景只显示脱敏号码（如 138****0000）。无论你在设置里选择哪种可见范围，都不影响已达成订单的双方互看（BR12）。"],
+      ["三、学号与认证资料", "学号用于确认本校在读身份，认证通过后只读保存；其他同学只能看到「已认证」徽章，看不到完整学号。"],
+      ["四、本机偏好", "通知开关与手机号可见范围目前保存在你的浏览器本地（localStorage），不会上传服务端；清除浏览器数据后会回到默认值。"],
+      ["五、联系与申诉", "如对信息展示有异议，可通过问题反馈联系管理员；核实后我们会更正或删除相应信息。"]
+    ];
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal agr-modal"><h3>隐私政策</h3>' +
+      '<div class="m-sub">同窗集课程项目演示文本</div>' +
+      '<div class="agr-body">' + paras.map(function (p) {
+        return "<h4>" + p[0] + "</h4><p>" + esc(p[1]) + "</p>";
+      }).join("") + "</div>" +
+      '<button class="btn fill" style="width:100%;margin-top:14px" data-act="close-modal">我知道了</button></div>';
+    app.appendChild(mask);
+  }
+
+  /* 学生认证（P02）：已认证只读展示；未认证给一个能真正提交的表单。
+     接口沿用 /api/auth/verify，成功后直接刷新当前页，不把用户丢回首页。 */
+  function showVerify() {
+    var u = S.me || {};
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    var verified = u.verify === "verified";
+    var body = verified
+      ? '<div class="pay-result" style="padding:6px 0 10px"><div class="big">🎓</div>' +
+        '<div class="t">已完成学生认证</div>' +
+        '<div class="s">学号 ' + esc(u.studentNo || "—") +
+        (u.grade || u.major ? "<br>" + esc((u.grade || "") + " " + (u.major || "")).trim() : "") +
+        "<br>认证后可以在站内发布商品与发起私聊（BR01）</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:10px" data-act="close-modal">知道了</button>'
+      : '<h3>学生认证</h3>' +
+        '<div class="m-sub">仅限本校在读学生。学号只用于核验身份，不会展示给其他同学。</div>' +
+        '<div class="field" data-f="sv-no"><label for="sv-no">学号</label>' +
+        '<input id="sv-no" maxlength="12" placeholder="8—12 位数字" autocomplete="off"><div class="emsg"></div></div>' +
+        '<div class="field" data-f="sv-grade"><label for="sv-grade">年级（选填）</label>' +
+        '<input id="sv-grade" maxlength="16" placeholder="如 2023级" autocomplete="off"><div class="emsg"></div></div>' +
+        '<div class="field" data-f="sv-major"><label for="sv-major">专业（选填）</label>' +
+        '<input id="sv-major" maxlength="32" placeholder="如 软件工程" autocomplete="off"><div class="emsg"></div></div>' +
+        '<div class="form-msg" role="status" aria-live="polite"></div>' +
+        '<button class="btn fill" style="width:100%" data-act="verify-submit">提交认证</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div>';
+    mask.innerHTML = '<div class="modal">' + body + "</div>";
+    document.body.appendChild(mask);
+
+    function err(name, msg) {
+      var box = mask.querySelector('[data-f="' + name + '"]');
+      if (!box) return;
+      box.classList.add("err");
+      box.querySelector(".emsg").textContent = msg;
+    }
+    mask.addEventListener("click", function (ev) {
+      if (!ev.target.closest('[data-act="verify-submit"]')) return;
+      var no = (mask.querySelector("#sv-no").value || "").trim();
+      var msg = mask.querySelector(".form-msg");
+      mask.querySelectorAll(".field").forEach(function (f) { f.classList.remove("err"); });
+      if (!/^\d{8,12}$/.test(no)) {
+        err("sv-no", "学号应为 8—12 位数字");
+        return;
+      }
+      var btn = ev.target.closest('[data-act="verify-submit"]');
+      btn.disabled = true;
+      btn.textContent = "认证中…";
+      msg.textContent = "";
+      api.auth.verify({
+        studentNo: no,
+        grade: (mask.querySelector("#sv-grade").value || "").trim(),
+        major: (mask.querySelector("#sv-major").value || "").trim()
+      }).then(function (me) {
+        S.me = me;
+        if (S.meView) S.meView.user = me;
+        mask.remove();
+        toast("认证通过，现在可以发布与私聊了");
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交认证";
+        if (e.status === 400 && e.data && e.data.studentNo) err("sv-no", e.data.studentNo);
+        msg.textContent = e.message || "认证失败，请稍后重试";
+        if (e.isAuth) fail(e, "认证失败");
+      });
+    });
+  }
+
+  function saveSettings(payload, okMsg) {
+    api.me.updateSettings(payload).then(function (s) {
+      if (settingsView) {
+        settingsView.settings = s;
+        paintSettings(settingsView);
+      }
+      toast(okMsg || "设置已保存");
+    }).catch(function (e) { fail(e, "保存设置失败"); });
+  }
+
+  function showCampus() {
+    var cur = (settingsView && settingsView.settings && settingsView.settings.campus) ||
+      (S.me && S.me.campus) || "东校区";
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>修改校区</h3>' +
+      '<div class="m-sub">校区决定你在首页看到的范围；进行中的订单仍按原面交约定继续。</div>' +
+      ["东校区", "西校区"].map(function (c) {
+        return '<button class="vis-opt' + (cur === c ? " on" : "") + '" data-campus-pick="' + c + '">' +
+          '<span class="radio"></span><span class="vt"><b>' + c + "</b>" +
+          "<i>" + (c === "东校区" ? "主校区，图书馆与宿舍区集中" : "西校区，教学楼与实验楼集中") + "</i></span></button>";
+      }).join("") +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%;margin-top:8px" data-campus-save disabled>保存校区</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    var picked = cur;
+    function sync() {
+      mask.querySelectorAll("[data-campus-pick]").forEach(function (b) {
+        b.classList.toggle("on", b.getAttribute("data-campus-pick") === picked);
+      });
+      var btn = mask.querySelector("[data-campus-save]");
+      btn.disabled = picked === cur;
+    }
+    mask.addEventListener("click", function (ev) {
+      var pick = ev.target.closest("[data-campus-pick]");
+      if (pick) { picked = pick.getAttribute("data-campus-pick"); sync(); return; }
+      var save = ev.target.closest("[data-campus-save]");
+      if (!save) return;
+      var msg = mask.querySelector(".form-msg");
+      save.disabled = true;
+      save.textContent = "保存中…";
+      api.me.updateCampus(picked).then(function (u) {
+        S.me = u;
+        if (S.meView) S.meView.user = u;
+        if (settingsView) {
+          settingsView.view.user = u;
+          settingsView.settings.campus = u.campus;
+        }
+        mask.remove();
+        paintSettings(settingsView);
+        toast("校区已更新为 " + u.campus);
+      }).catch(function (e) {
+        save.disabled = false;
+        save.textContent = "保存校区";
+        if (msg) msg.textContent = e.message || "保存失败，请重试";
+      });
+    });
+    sync();
+  }
+
+  function showFeedback() {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>问题反馈</h3>' +
+      '<div class="m-sub">写清页面与操作步骤，管理员才能复现。本条反馈会保存到服务端。</div>' +
+      '<div class="field" data-f="fb"><label for="fb-text">反馈内容</label>' +
+      '<textarea id="fb-text" maxlength="300" placeholder="例如：在设置页点保存校区没有反应，出现时间 10:20"></textarea>' +
+      '<div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-fb-submit>提交反馈</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-fb-submit]");
+      if (!btn) return;
+      var box = mask.querySelector("#fb-text");
+      var msg = mask.querySelector(".form-msg");
+      var text = (box.value || "").trim();
+      if (text.length < 5) {
+        var f = mask.querySelector('[data-f="fb"]');
+        f.classList.add("err");
+        f.querySelector(".emsg").textContent = "反馈内容至少 5 个字";
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.me.feedback(text).then(function () {
+        mask.remove();
+        toast("反馈已提交，感谢你的帮助");
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交反馈";
+        msg.textContent = e.message || "提交失败，请稍后重试";
+      });
+    });
+  }
+
+  function showDeleteAccount() {
+    var active = (settingsView && settingsView.settings && settingsView.settings.activeOrders) || 0;
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    if (active > 0) {
+      mask.innerHTML = '<div class="modal"><h3>暂时不能注销</h3>' +
+        '<div class="m-sub">你还有 <b>' + active + '</b> 笔进行中的订单</div>' +
+        '<div class="banner warn"><span>!</span><span><b>先完成或取消订单</b>' +
+        "有进行中的订单时注销会把对方卡在半路，所以这里必须拦住。</span></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:14px" data-act="delete-orders">查看我的订单</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">知道了</button></div></div>';
+      document.body.appendChild(mask);
+      return;
+    }
+    mask.innerHTML = '<div class="modal"><h3>注销账号</h3>' +
+      '<div class="m-sub">这是不可逆操作。注销后手机号与昵称会被匿名化，无法再登录。</div>' +
+      '<div class="banner danger"><span>!</span><span><b>历史订单与评价仍会保留</b>' +
+      "但会显示为「已注销用户」，这是为了保证交易另一方的记录完整。</span></div>" +
+      '<div class="field" data-f="del"><label for="del-confirm">请输入「我确认注销」</label>' +
+      '<input id="del-confirm" autocomplete="off" placeholder="我确认注销"><div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%;background:var(--danger);box-shadow:none" data-del-submit disabled>确认注销</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    var input = mask.querySelector("#del-confirm");
+    var btn = mask.querySelector("[data-del-submit]");
+    input.addEventListener("input", function () {
+      btn.disabled = input.value.trim() !== "我确认注销";
+    });
+    mask.addEventListener("click", function (ev) {
+      if (!ev.target.closest("[data-del-submit]")) return;
+      var msg = mask.querySelector(".form-msg");
+      btn.disabled = true;
+      btn.textContent = "注销中…";
+      api.me.deleteAccount().then(function () {
+        mask.remove();
+        S.me = null; S.meView = null; S.badges = { m: 0, n: 0 }; settingsView = null;
+        toast("账号已注销");
+        location.hash = "#/login";
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "确认注销";
+        msg.textContent = e.message || "注销失败，请稍后重试";
+      });
+    });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
