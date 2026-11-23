@@ -3086,5 +3086,316 @@
   }
 
   /* ============================================================
+   * 十二、订单详情（P13）
+   * ============================================================ */
+  function viewOrder(id) {
+    if (!S.me) { nav("#/order/" + id); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在打开订单…"), { title: "订单详情", noTab: true, search: false });
+
+    api.orders.detail(id).then(function (o) {
+      if (token !== renderToken) return;
+
+      var steps = [["pendingPay", "待付款"], ["pendingMeet", "待面交"], ["pendingReceive", "待收货"], ["done", "已完成"]];
+      var cancelled = o.status === "canceled";
+      var idx = steps.map(function (s) { return s[0]; }).indexOf(o.status);
+      var flow = cancelled
+        ? '<div class="banner neutral"><span>·</span><span><b>已取消</b>' + esc(o.cancelReason || "") +
+          " · 已模拟退款（BR14）</span></div>"
+        : '<div class="subbar" style="margin-bottom:12px">' + steps.map(function (s, i) {
+            var cls = i < idx ? "chip" : (i === idx ? "chip on" : "chip");
+            var mark = i < idx ? "✓ " : (i === idx ? "● " : "");
+            return '<span class="' + cls + '">' + mark + s[1] + "</span>";
+          }).join("") + "</div>";
+
+      var contact = '<div class="card" style="padding:12px 14px;margin-bottom:12px">' +
+        '<div class="meta">面交：' + esc(o.meetPlace || "—") + "</div>" +
+        '<div class="meta">对方：' + esc(o.peerName) + "（" + esc(o.peerCampus || "") + "）" +
+        repBadge({ reputation: o.peerReputation, level: "" }) + "</div>" +
+        '<div class="meta">联系方式：<b>' + esc(o.contactPhone || "—") + "</b> · " + esc(o.contactHint || "") + "</div>" +
+        (o.paidAt ? '<div class="meta">付款时间：' + esc(o.paidAt) + "</div>" : "") +
+        "</div>";
+
+      var ops = (o.actionPrimary ? '<button class="btn fill" data-order-act="' + esc(o.id) + '" data-what="' +
+          esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
+        (o.actionSecondary ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="' +
+          esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "") +
+        '<button class="tb-btn" data-report="order" data-rid="' + esc(o.id) + '">举报</button>';
+
+      shell(
+        '<div class="card" style="padding:14px;margin-bottom:12px">' +
+        '<div class="d-price-row"><span class="price">' + money(o.amountText) + "</span>" +
+        statusTag(o.status, o.statusLabel, "order") + "</div>" +
+        '<div class="d-title" data-nav="#/goods/' + esc(o.goodsId) + '" style="cursor:pointer">' + esc(o.goodsTitle) + "</div>" +
+        '<div class="meta">订单号 ' + esc(o.id) + " · " + esc(o.createdAt) + "</div>" +
+        '<div class="hint" style="margin-top:8px">金额为模拟资金（BR14）：不产生真实扣款，双方确认后才视为完成。</div></div>' +
+        flow + contact +
+        '<div class="banner info"><span>·</span><span>资金由平台托管（模拟），确认收货后才会打给卖家（BR15）。</span></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + ops + "</div>" +
+        '<div class="sect">订单轨迹</div><div class="rows">' +
+        '<div class="row"><div class="body"><div class="t" style="font-weight:400">下单</div>' +
+        '<div class="meta">' + esc(o.createdAt) + " · " + (o.role === "buyer" ? "你买入" : "你卖出") + "</div></div></div>" +
+        (o.paidAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">模拟支付成功，资金已托管</div>' +
+          '<div class="meta">' + esc(o.paidAt) + "</div></div></div>" : "") +
+        '<div class="row"><div class="body"><div class="t" style="font-weight:400">买方确认：' +
+        (o.buyerOk ? "已确认" : "未确认") + " ｜ 卖方确认：" + (o.sellerOk ? "已确认" : "未确认") + "</div>" +
+        '<div class="meta">单方确认不等于完成 —— 两边都确认才转为已完成</div></div></div>' +
+        "</div>",
+        { title: "订单详情", noTab: true, search: false, back: "#/me" });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "订单详情", noTab: true, search: false });
+    });
+  }
+
+  /* ============================================================
+   * 十三、卖家主页（P07）／分类与求购广场（P04 / P16）
+   * ============================================================ */
+  function viewSeller(uid) {
+    var token = ++renderToken;
+    shell(blockLoading("正在加载卖家主页…"), { title: "卖家主页", noTab: true, search: false });
+
+    Promise.all([
+      api.goods.list({ seller: uid, page: 1, size: 30 }),
+      api.userCredit(uid).catch(function () { return null; })
+    ]).then(function (r) {
+      if (token !== renderToken) return;
+      var page = r[0], credit = r[1];
+      var u = (credit && credit.user) || { id: uid, nickname: "已注销用户", campus: "" };
+      var items = (page.items || []).filter(function (g) { return g.status === "onSale"; });
+      var revs = (credit && credit.reviews) || [];
+
+      var revHtml = revs.length
+        ? revs.map(function (rv) {
+            return '<div class="row"><div class="body"><div class="t" style="font-weight:400">' +
+              "★".repeat(rv.stars) + '<span style="color:var(--text3)">' + "★".repeat(5 - rv.stars) + "</span> " +
+              esc(rv.text || "") + '</div><div class="meta">' + esc(rv.fromName) + " · " + esc(rv.atText) + "</div></div></div>";
+          }).join("")
+        : blockEmpty("·", "还没有评价",
+            credit && credit.reputation == null ? "未录入 —— 完成第一笔交易后就会有了" : "");
+
+      shell(
+        '<div class="me-head">' + avatarHtml(u.nickname || "?", u.id, "lg") +
+        '<div class="who"><b>' + esc(u.nickname) + "</b>" +
+        '<div class="sub">' + repBadge({ reputation: credit ? credit.reputation : null, level: credit ? credit.level : "" }) + "</div>" +
+        '<div class="sub">' + esc(u.campus) + " · " + esc(u.verify || "") + "</div></div></div>" +
+        '<div class="sect">在售（' + items.length + "）</div>" +
+        (items.length
+          ? '<div class="grid">' + items.map(function (g) {
+              return '<div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' + imgbox(g.cover) +
+                '<div class="info"><div class="t">' + esc(g.title) + '</div><div class="p price">' +
+                money(g.priceText) + "</div></div></div>";
+            }).join("") + "</div>"
+          : blockEmpty("·", "暂无在售商品", "这位同学现在没有在卖的东西")) +
+        '<div class="sect">收到的评价（' + revs.length + "）</div><div class=\"rows\">" + revHtml + "</div>",
+        { title: "卖家主页", noTab: true, search: false });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "卖家主页", noTab: true, search: false });
+    });
+  }
+
+  /* ---------- P04 分类浏览（只做分类；求购已独立成 P16） ----------
+     2026-11-16 重做：手机端原来是四张通栏大卡（16:9 大图 + 三段文案 + 标签云），
+     四个品类要翻一屏半，扫一眼比不出来。改成 2×2 货架格：
+     一行两格，每格「图 + 名 + 在卖几件 + 两个标签」，一屏看完全部品类。 */
+  var CATE_DESC = {
+    "CAT-BOOK": "按课程与专业找教材、笔记",
+    "CAT-DORM": "桌子、收纳、小家电",
+    "CAT-DIGI": "手机、平板、耳机、配件"
+  };
+
+  function viewCate() {
+    if (!S.categories.length) {
+      shell(blockLoading("正在加载分类…"), { title: "分类", search: false });
+      loadMeta().then(viewCate);
+      return;
+    }
+    paintCate();
+    if (!S.cateCounts) loadCateCounts();
+  }
+
+  /* 每个品类各取一个 total（size=1 只要计数），外加求购广场还在找的条数。
+     数量拿不到就显示「…」，宁可留白也不编数字。 */
+  function loadCateCounts() {
+    var jobs = S.categories.map(function (c) {
+      return api.goods.list({ cat: c.id, status: "onSale,reserved,needPhoto", page: 1, size: 1 })
+        .then(function (r) { return r.total; })
+        .catch(function () { return null; });
+    });
+    jobs.push(api.wants().then(function (ws) {
+      return (ws || []).filter(function (w) { return w.open; }).length;
+    }).catch(function () { return null; }));
+
+    Promise.all(jobs).then(function (ns) {
+      S.cateCounts = ns;
+      if ((location.hash || "").indexOf("#/cate") === 0) paintCate();
+    });
+  }
+
+  function paintCate() {
+    shell(catePageHtml(), { title: "分类", search: false, navTabs: true });
+  }
+
+  function catePageHtml() {
+    var n = S.cateCounts || [];
+    var wantN = n[S.categories.length];
+
+    var tiles = S.categories.map(function (c, i) {
+      var key = String(c.id).replace("CAT-", "").toLowerCase();
+      var tags = c.tags || [];
+      var head = tags.slice(0, 2);
+      var rest = tags.length - head.length;
+      return '<div class="cate-tile" data-cat="' + esc(c.id) + '">' +
+        '<div class="ct-art"><img src="/img/cats/' + esc(key) + '.jpg" alt="' + esc(c.name) + '" loading="lazy">' +
+          '<span class="ct-n">' + (n[i] == null ? "…" : n[i] + " 件在卖") + "</span></div>" +
+        '<div class="ct-body">' +
+          '<div class="ct-h"><h3>' + esc(c.name) + '</h3><span class="ct-go">→</span></div>' +
+          "<p>" + esc(CATE_DESC[c.id] || (c.name + "类目下的好物。")) + "</p>" +
+          '<div class="ct-tags">' + head.map(function (t) {
+            return '<span data-home-tag="' + esc(t) + '" data-tag-cat="' + esc(c.id) + '">' + esc(t) + "</span>";
+          }).join("") + (rest > 0 ? '<span class="more">+' + rest + "</span>" : "") + "</div>" +
+        "</div></div>";
+    }).join("");
+
+    /* 第 4 格：求购广场。它不是第四个品类（所以不配品类图），
+       但「想买却没有人在卖」确实是从这个页面长出去的一条路 */
+    var wantTile =
+      '<div class="cate-tile no-art" data-nav="#/wants">' +
+        '<div class="ct-art"><span class="ct-ico">📣</span></div>' +
+        '<div class="ct-body">' +
+          '<div class="ct-h"><h3>求购广场</h3><span class="ct-go">→</span></div>' +
+          "<p>想买的没人卖？发一条，有货的同学来聊</p>" +
+          '<div class="ct-tags"><span class="more">' +
+            (wantN == null ? "看看大家在找什么" : wantN + " 条还在等货") + "</span></div>" +
+        "</div></div>";
+
+    return '<div class="cate">' +
+      '<div class="cate-head"><h1>你想找什么</h1>' +
+        "<p>三大品类里，本校同学正在卖的都摆在架上了。</p></div>" +
+      '<div class="cate-grid">' + tiles + wantTile + "</div>" +
+      '<p class="cate-foot">没找到想要的？<a href="javascript:;" data-nav="#/wants">去求购广场发一条</a>，有货的同学会来聊。</p>' +
+    "</div>";
+  }
+
+  /* ---------- P16 求购广场（独立页） ----------
+     为什么要独立：求购不是第四个品类，它解决的是「想买但没有人在卖」。
+     挂在分类页尾巴上、又占着导航栏一个位置，两头都不对——
+     导航栏该只放品类，求购做成首页的频道入口 + 自己的页面。 */
+  function viewWants() {
+    var token = ++renderToken;
+    shell(blockLoading("正在加载求购…"), { title: "求购广场", search: false, navTabs: true, crumb: false });
+
+    api.wants().then(function (list) {
+      if (token !== renderToken) return;
+      ui.wantCache = list || [];
+      renderWants();
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "求购广场", search: false, navTabs: true, crumb: false });
+    });
+  }
+
+  /* 求购广场（P16）—— 2026-11-16 重构
+     原来是一行行的「列表条目」：标题和价格挤在同一行，三条需求读起来像收件箱。
+     广场应该是「需求墙」：一条需求一张纸片，价格是主角，署名与响应数垫底，
+     停上去纸片抬起来。底部那行小字代替原来那条大 banner。 */
+  function renderWants() {
+    var all = ui.wantCache || [];
+    var openN = all.filter(function (w) { return w.open; }).length;
+    var respN = all.reduce(function (s, w) { return s + (w.responders || 0); }, 0);
+
+    var shown = all.filter(function (w) {
+      return ui.wantFilter === "all" ? true : (ui.wantFilter === "closed" ? !w.open : w.open);
+    });
+    if (ui.wantSort === "hot") {
+      shown = shown.slice().sort(function (a, b) { return (b.responders || 0) - (a.responders || 0); });
+    }
+
+    function stat(label, n, unit) {
+      return '<div class="st"><b>' + n + "<i>" + unit + "</i></b><span>" + label + "</span></div>";
+    }
+
+    var hero =
+      '<section class="wp-hero">' +
+        '<div class="wp-ht">' +
+          '<span class="wp-kicker">需求墙 · WANTED</span>' +
+          "<h1>缺什么，就在这儿喊一声</h1>" +
+          "<p>本校同学把想要的东西贴在这里，有货的人直接开聊。<b>只做校内面交</b>，不做自动匹配。</p>" +
+        "</div>" +
+        '<button class="btn fill wp-pub" data-act="want-pub">＋ 发布求购</button>' +
+        '<div class="wp-stats">' +
+          stat("还在等货", openN, " 条") +
+          stat("累计响应", respN, " 次") +
+          stat("已关闭", all.length - openN, " 条") +
+        "</div>" +
+      "</section>";
+
+    var bar = '<div class="wp-bar">' +
+      '<div class="wfilter">' +
+      [["open", "进行中"], ["all", "全部"], ["closed", "已关闭"]].map(function (f) {
+        var n = f[0] === "all" ? all.length : (f[0] === "open" ? openN : all.length - openN);
+        return '<button class="chip' + (ui.wantFilter === f[0] ? " on" : "") +
+          '" data-want-filter="' + f[0] + '">' + f[1] + (n ? " " + n : "") + "</button>";
+      }).join("") + "</div>" +
+      '<div class="wsort">' +
+      '<button class="' + (ui.wantSort !== "hot" ? "on" : "") + '" data-want-sort="latest">最新</button>' +
+      '<button class="' + (ui.wantSort === "hot" ? "on" : "") + '" data-want-sort="hot">响应最多</button>' +
+      "</div></div>";
+
+    /* 墙上的最后一张「空位」：既把不满一行的格子补满，也是第二处发布入口 */
+    var addTile = '<button class="wp-add" data-act="want-pub">' +
+      '<span class="wa-plus">＋</span>' +
+      "<b>贴一条需求</b>" +
+      "<i>想要什么写一句，有货的同学会来聊</i></button>";
+
+    var body = shown.length
+      ? '<div class="wp-grid">' + shown.map(wantCardHtml).join("") + addTile + "</div>"
+      : blockEmpty("📣",
+          all.length ? "这个筛选下没有求购" : "还没有人贴需求",
+          all.length ? "换个筛选看看，或者你自己贴一条" : "想要什么就贴一条，有货的同学会来聊",
+          all.length
+            ? '<button class="btn ghost sm" data-want-filter="all">看全部</button>'
+            : '<button class="btn fill sm" data-act="want-pub">贴一条求购</button>');
+
+    shell(hero + bar + body +
+      '<p class="wp-note">求购不做自动匹配（Q05）：有货的同学会主动来聊；只做校内面交（BR04）。</p>',
+      /* 求购已是顶栏/底栏的一级页签，桌面再挂一条「← 返回 首页 / 求购广场」会跟导航打架 */
+      { title: "求购广场", search: false, navTabs: true, crumb: false });
+  }
+
+  /* 一张需求纸片：求购章 ＋ 日期 ＋ 状态 → 标题 → 价位 → 落款（谁要的、多少人响应）→ 主操作 */
+  function wantCardHtml(w) {
+    var title = String(w.title || "").replace(/^求购[：:]\s*/, "");
+    var st = w.open
+      ? '<span class="wc-st">进行中</span>'
+      : '<span class="wc-st off">已关闭</span>';
+
+    var cta;
+    if (w.open && !w.mine) {
+      cta = '<button class="btn fill wc-cta" data-want-chat="' + esc(w.id) + '">我有货，聊聊</button>';
+    } else if (w.mine) {
+      cta = '<span class="wc-own">这条是你自己贴的</span>';
+    } else {
+      cta = '<span class="wc-own">已经收下了，不再等货</span>';
+    }
+
+    return '<article class="want-card' + (w.open ? "" : " closed") + '" data-want-id="' + esc(w.id) + '">' +
+      '<div class="wc-top">' +
+        '<span class="wc-stamp">求购</span>' +
+        (w.createdAtText ? '<span class="wc-date">' + esc(w.createdAtText) + "</span>" : "") +
+        st +
+      "</div>" +
+      '<h3 class="wc-title">' + esc(title) + "</h3>" +
+      '<div class="wc-price">' + esc(w.rangeText || "价位待定") + "</div>" +
+      '<div class="wc-phint">' + (w.rangeText ? "愿意出的价位" : "还没写价位，聊的时候再谈") + "</div>" +
+      '<div class="wc-foot">' +
+        '<span class="wc-who">' + avatarHtml(w.byName, w.byUserId, "sm") +
+          "<span>" + esc(w.byName) + (w.byCampus ? " · " + esc(w.byCampus) : "") + "</span></span>" +
+        '<span class="wc-resp"><b>' + (w.responders || 0) + "</b> 人响应</span>" +
+      "</div>" + cta + "</article>";
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
