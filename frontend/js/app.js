@@ -3397,5 +3397,622 @@
   }
 
   /* ============================================================
+   * 十四、路由
+   * ============================================================ */
+  function route() {
+    stopChatPoll();   // 离开聊天页就停轮询；进入会话时 renderChat 会重新启动
+    var h = location.hash || "#/home";
+    if (h === "#/credit") {          // 旧地址归并到信誉明细（四个页签已拆成独立路由）
+      h = "#/me/credit";
+      if (history.replaceState) history.replaceState(null, "", h);
+      else location.hash = h;
+    }
+    var changed = ui.lastRoute !== h;
+    ui.lastRoute = h;
+    /* 草稿只在发布/编辑页内有效：离开就丢，下次进来必须是干净的一张表 */
+    if (h !== "#/publish" && h.indexOf("#/edit/") !== 0) ui.pubDraft = null;
+    if (h === "#/login") loginPage();
+    else if (h.indexOf("#/goods/") === 0) viewDetail(h.slice(8));
+    else if (h.indexOf("#/seller/") === 0) viewSeller(h.slice(9));
+    else if (h.indexOf("#/order/") === 0) viewOrder(h.slice(8));
+    else if (h.indexOf("#/me/") === 0) {
+      var meSub = h.slice(5);                      // "#/me/" 是 5 个字符：publish / orders / favs / credit
+      if (ME_PAGES[meSub]) viewMeSub(meSub);
+      else { history.replaceState(null, "", "#/me"); route(); }   // 拼错的子路径回总览
+    }
+    else if (h === "#/publish") viewPublish();
+    else if (h.indexOf("#/edit/") === 0) { ui.editId = h.slice(7); ui.editData = null; viewPublish(); }
+    else if (h === "#/messages") viewMessages();
+    else if (h === "#/notices") viewNotices();
+    else if (h.indexOf("#/chat/") === 0) viewChat(h.slice(7));
+    else if (h === "#/chat") viewChat();
+    else if (h === "#/me") viewMe();
+    else if (h === "#/settings") viewSettings();
+    else if (h === "#/wants") viewWants();
+    else if (h === "#/cate") viewCate();
+    else viewHome();
+    if (changed) window.scrollTo(0, 0);   // 同页重渲染（筛选/复用当前页）不跳回顶部
+  }
+
+  /* ============================================================
+   * 十五、事件委托
+   * ============================================================ */
+  document.addEventListener("click", function (e) {
+    /* 「回首页」类入口（logo / 面包屑首页 / 底部首页 / 页签首页）：顺手清掉筛选，
+       否则回到的是上次筛过的首页，看起来像“没回去” */
+    if (e.target.closest("[data-home-reset]")) {
+      ui.homeCat = "all";
+      ui.homeTag = "";
+      ui.homeQ = "";
+      ui.homeSort = "latest";
+      ui.lastCompact = false;
+      ui.homeKey = "";
+    }
+
+    /* 点搜索框以外的地方就结束「保持输入焦点」状态，避免下一次重排把焦点抢回搜索框 */
+    if (!e.target.closest("#home-q, #filter-q, [data-act='home-search']")) ui.homeFocus = false;
+
+    /* 协议弹层：点遮罩空白处也能关（跟正常网站一致） */
+    if (e.target.id === "agr-mask") { e.target.remove(); return; }
+    if (e.target.classList && e.target.classList.contains("modal-mask") && e.target.hasAttribute("data-closable")) {
+      e.target.remove();
+      return;
+    }
+
+    /* 账号菜单：点面板外任何地方都收起；点头像本身交给下面的 act 处理开关 */
+    var pop = document.getElementById("user-pop");
+    if (pop && !pop.hidden && !e.target.closest("#user-pop") && !e.target.closest('[data-act="user-menu"]')) {
+      pop.hidden = true;
+    }
+
+    /* 嵌在可点击卡片里的按钮要先于卡片导航处理，否则点按钮会跳页 */
+    var editEl = e.target.closest("[data-edit-goods]");
+    if (editEl) { openEditGoods(editEl.getAttribute("data-edit-goods")); return; }
+    var gstEl = e.target.closest("[data-gstatus]");
+    if (gstEl) {
+      changeGoodsInline(gstEl.getAttribute("data-gstatus"), gstEl.getAttribute("data-to"));
+      return;
+    }
+    var delEl = e.target.closest("[data-del-goods]");
+    if (delEl) { confirmDeleteGoods(delEl.getAttribute("data-del-goods")); return; }
+
+    var repEl = e.target.closest("[data-report]");
+    if (repEl) {
+      showReportDialog(repEl.getAttribute("data-report"), repEl.getAttribute("data-rid"));
+      return;
+    }
+
+    var addEl = e.target.closest("[data-addimg]");
+    if (addEl) { addPhoto(addEl.getAttribute("data-addimg")); return; }
+
+    /* 子页面「‹ 返回」：回父页面（历史不可靠，直达/刷新后会跳出站点） */
+    if (e.target.closest("[data-act='go-back']")) { nav(parentOf()); return; }
+
+    /* 页面里所有跳转都走 nav()。但卡片里若嵌着更近的「动作」元素（收藏/想要/操作按钮），
+       动作优先——否则点收藏心形会变成进详情页 */
+    var navEl = e.target.closest("[data-nav]");
+    var actInCard = e.target.closest("[data-act],[data-fav],[data-want-chat],[data-chat-goods]," +
+      "[data-order-act],[data-home-tag],[data-mygoods-filter],[data-cat],[data-edit-goods],[data-del-goods]," +
+      "[data-gstatus],[data-report],[data-addimg]");
+    if (navEl && !(actInCard && navEl.contains(actInCard)) && !e.target.closest(".quick")) {
+      nav(navEl.getAttribute("data-nav"));
+      return;
+    }
+    // 卡片右下 hover 快捷条上的按钮自带动作，别让它们把人带进详情页
+
+    var favEl = e.target.closest("[data-fav]");
+    if (favEl) { toggleFav(favEl.getAttribute("data-fav")); return; }
+
+    var pickEl = e.target.closest("[data-pub-pick]");
+    if (pickEl) { pickPubImage(Number(pickEl.getAttribute("data-pub-pick"))); return; }
+
+    var delEl = e.target.closest("[data-pub-del]");
+    if (delEl) {
+      var di = Number(delEl.getAttribute("data-pub-del"));
+      ui.pubImages[di] = null;
+      paintPubSlot(di);
+      return;
+    }
+
+    var cgEl = e.target.closest("[data-chat-goods]");
+    if (cgEl) { openChat(cgEl.getAttribute("data-chat-goods")); return; }
+
+    var wcEl = e.target.closest("[data-want-chat]");
+    if (wcEl) { openWantChat(wcEl.getAttribute("data-want-chat")); return; }
+
+    var sortEl = e.target.closest("[data-sort]");
+    if (sortEl) {
+      ui.homeSort = sortEl.getAttribute("data-sort");
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      viewHome();
+      return;
+    }
+
+    /* 设置页：通知开关 / 手机号可见范围只改本机偏好，立即生效并重画 */
+    var prefEl = e.target.closest("[data-pref]");
+    if (prefEl) {
+      var pk = prefEl.getAttribute("data-pref");
+      var map = { message: "notifyMessage", order: "notifyOrder", system: "notifySystem" };
+      var s0 = settingsView && settingsView.settings;
+      if (map[pk] && s0) {
+        var payload = {};
+        payload[map[pk]] = !s0[map[pk]];
+        saveSettings(payload, "通知偏好已保存");
+      }
+      return;
+    }
+    var visEl = e.target.closest("[data-vis]");
+    if (visEl) {
+      var vis = visEl.getAttribute("data-vis");
+      saveSettings({ phoneVisibility: vis }, "手机号可见范围已保存");
+      return;
+    }
+
+    /* 首页热门关键词（hero 里的「热门关键词」） */
+    var hqEl = e.target.closest("[data-home-q]");
+    if (hqEl) {
+      ui.homeQ = hqEl.getAttribute("data-home-q");
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      if (location.hash === "#/home") viewHome(); else nav("#/home");
+      return;
+    }
+
+    /* 首页标签筛选：后端 tag 参数；分类切换时清掉不属于该分类的标签 */
+    var htEl = e.target.closest("[data-home-tag]");
+    if (htEl) {
+      var tagCat = htEl.getAttribute("data-tag-cat");
+      if (tagCat) ui.homeCat = tagCat;   // 品类卡里的标签点下去，分类与标签一起生效
+      ui.homeTag = htEl.getAttribute("data-home-tag");
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      if (location.hash === "#/home") viewHome(); else nav("#/home");
+      return;
+    }
+
+    var modeEl = e.target.closest("[data-login-mode]");
+    if (modeEl) { ui.loginMode = modeEl.getAttribute("data-login-mode"); loginPage(); return; }
+
+    if (e.target.closest("[data-slot]")) {
+      // 骨架一致：加号槽还在，只是把「真机调相册」这件事说清楚
+      toast("本版未接图片上传：发布后走「待补图」，72 小时内补实物图（BR07）");
+      return;
+    }
+
+    /* 求购页：筛选与排序都在前端做（数据量小），只重画内容区 */
+    var wfEl = e.target.closest("[data-want-filter]");
+    if (wfEl) {
+      ui.wantFilter = wfEl.getAttribute("data-want-filter");
+      renderWants();
+      return;
+    }
+    var wsEl = e.target.closest("[data-want-sort]");
+    if (wsEl) {
+      ui.wantSort = wsEl.getAttribute("data-want-sort");
+      renderWants();
+      return;
+    }
+
+    /* 订单筛选：买/卖角色走后端，状态走前端过滤；只重画列表区 */
+    var orEl = e.target.closest("[data-order-role]");
+    if (orEl) {
+      ui.orderRole = orEl.getAttribute("data-order-role");
+      ui.orderStatus = "all";
+      loadMyOrders(renderToken);
+      return;
+    }
+    var osEl = e.target.closest("[data-order-status]");
+    if (osEl) {
+      ui.orderStatus = osEl.getAttribute("data-order-status");
+      loadMyOrders(renderToken);
+      return;
+    }
+
+    var catEl = e.target.closest("[data-cat]");
+    if (catEl) {
+      var nextCat = catEl.getAttribute("data-cat");
+      if (nextCat !== ui.homeCat) ui.homeTag = "";   // 换分类后旧标签多半不适用，直接清掉
+      ui.homeCat = nextCat;
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      if (location.hash === "#/home") viewHome(); else nav("#/home");
+      return;
+    }
+
+    if (e.target.closest("[data-act='clear-q']")) { ui.homeQ = ""; ui.homeFocus = false; viewHome(); return; }
+    if (e.target.closest("[data-act='clear-filters']")) {
+      ui.homeCat = "all"; ui.homeTag = ""; ui.homeQ = ""; ui.homeSort = "latest"; ui.homeFocus = false;
+      viewHome();
+      return;
+    }
+
+    var tagEl = e.target.closest("[data-tag]");
+    if (tagEl) { ui.pubTag = tagEl.getAttribute("data-tag"); viewPublish(); return; }
+
+    var mdEl = e.target.closest("[data-mode]");
+    if (mdEl) { ui.pubMode = mdEl.getAttribute("data-mode"); viewPublish(); return; }
+
+    /* 我的发布：状态筛选（前端过滤，不重新请求） */
+    var mgEl = e.target.closest("[data-mygoods-filter]");
+    if (mgEl) {
+      ui.myGoodsFilter = mgEl.getAttribute("data-mygoods-filter");
+      loadMyGoods(renderToken);
+      return;
+    }
+
+    var emEl = e.target.closest("[data-emoji]");
+    if (emEl) {
+      var ci = document.getElementById("chat-in");
+      if (ci) { ci.value = (ci.value || "") + emEl.getAttribute("data-emoji"); ci.focus(); }
+      return;
+    }
+
+    var ordEl = e.target.closest("[data-order-act]");
+    if (ordEl) { orderAction(ordEl.getAttribute("data-order-act"), ordEl.getAttribute("data-what")); return; }
+
+    var bgOrder = e.target.closest("[data-bargain-order]");
+    if (bgOrder) { nav("#/goods/" + bgOrder.getAttribute("data-gid")); return; }
+
+    var actEl = e.target.closest("[data-act]");
+    if (actEl) { act(actEl.getAttribute("data-act"), actEl); return; }
+
+    if (e.target.closest("[data-chat-send]")) { doSend(); return; }
+  });
+
+  function isHomeQ(id) { return id === "home-q" || id === "filter-q"; }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      var p = document.getElementById("user-pop");
+      if (p) p.hidden = true;
+      var mm = document.querySelector(".modal-mask[data-closable]");
+      if (mm) mm.remove();
+    }
+    if (e.key === "Enter" && e.target && e.target.id === "chat-in") {
+      var btn = document.querySelector("[data-chat-send]");
+      if (btn) btn.click();
+    }
+    if (e.key === "Enter" && e.target && isHomeQ(e.target.id) && !e.isComposing) {
+      var el = e.target;
+      ui.homeQ = (el.value || "").trim();
+      ui.homeFocus = true;
+      ui.homeCaret = [el.selectionStart, el.selectionEnd];
+      ui.scrollFeed = true;      // 搜索是明确动作：把结果滚进视野
+      viewHome();
+    }
+  });
+
+  /* 搜索框输入时防抖触发（停 400ms 才请求，别一个字母一发）
+     桌面用 vnav 的 #home-q，移动端用筛选带里的 #filter-q，两个入口共用一份状态。
+     中文输入法组词期间不搜索：否则重排会把候选框和未上屏的拼音打断。 */
+  var qTimer = null;
+  var composing = false;
+
+  function scheduleHomeSearch(id, v, caret) {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(function () {
+      var box = document.getElementById(id);
+      if (!box || box.value !== v) return;      // 输入已经变了，丢弃这次
+      var next = (v || "").trim();
+      if (next === ui.homeQ) return;
+      ui.homeQ = next;
+      ui.homeFocus = true;
+      ui.homeCaret = caret || null;
+      viewHome();
+    }, 400);
+  }
+
+  document.addEventListener("compositionstart", function (e) {
+    if (e.target && isHomeQ(e.target.id)) composing = true;
+  });
+  document.addEventListener("compositionend", function (e) {
+    if (!e.target || !isHomeQ(e.target.id)) return;
+    composing = false;
+    var el = e.target;
+    scheduleHomeSearch(el.id, el.value, [el.selectionStart, el.selectionEnd]);
+  });
+
+  document.addEventListener("input", function (e) {
+    if (!e.target || !isHomeQ(e.target.id)) return;
+    if (composing || e.isComposing) return;
+    scheduleHomeSearch(e.target.id, e.target.value,
+      [e.target.selectionStart, e.target.selectionEnd]);
+  });
+
+  /* 发布页输入 → 草稿 ＋ 右侧预览。没这一步，换个标签重绘就把填好的字冲掉了 */
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t || !ui.pubDraft) return;
+    var d = ui.pubDraft;
+    if (t.id === "f-title") d.title = t.value;
+    else if (t.id === "f-price") d.price = t.value;
+    else if (t.id === "f-desc") d.desc = t.value;
+    else if (t.id === "f-pmin") d.pmin = t.value;
+    else if (t.id === "f-pmax") d.pmax = t.value;
+    else if (t.getAttribute && t.getAttribute("data-k")) d.fields[t.getAttribute("data-k")] = t.value;
+    else return;
+    paintPreview();
+  });
+
+  /* 图片选择：发布页槽位 与 个人中心补图 共用一个隐藏 input */
+  document.addEventListener("change", function (e) {
+    /* 勾上协议复选框就撤掉红字提示 */
+    if (e.target && e.target.id === "lg-agree") {
+      var m = document.getElementById("lg-agree-err");
+      if (m) m.style.display = "none";
+      return;
+    }
+    /* 换分类：专属字段要跟着变，整页重绘一次；已填的内容在 ui.pubDraft 里，会回填 */
+    if (e.target && e.target.id === "f-cat") {
+      ui.pubCat = e.target.value;
+      viewPublish();
+      return;
+    }
+    if (!e.target || e.target.id !== "pub-file") return;
+    var f = e.target.files && e.target.files[0];
+    if (!f) return;
+
+    var adding = !!ui.addPhotoFor;      // 「补图」模式：补到指定商品
+    var goodsId = ui.addPhotoFor;       // 先抓下来，别在异步回调里再读
+    /* 没点过具体槽位（比如直接往 input 里塞文件）就落到第一个空槽，别把图丢进 undefined */
+    var idx = adding ? -1
+      : (ui.pubPick == null
+        ? (function () {
+            for (var i = 0; i < ui.pubImages.length; i++) if (!ui.pubImages[i]) return i;
+            return 0;
+          })()
+        : ui.pubPick);
+    ui.pubPick = null;
+
+    if (!adding && idx >= 0) { ui.pubUploading = idx; paintPubSlot(idx); }
+
+    api.uploads(f).then(function (r) {
+      if (adding) {
+        return api.goods.addImages(goodsId, [r.url]).then(function (d) {
+          toast(d.card.status === "needPhoto" ? "图已提交，商品仍在待补图" : "补图完成，商品已回「在售」");
+          ui.addPhotoFor = null;
+          route();
+        });
+      }
+      ui.pubImages[idx] = r.url;
+      ui.pubUploading = null;
+      paintPubSlot(idx);
+      toast("图片已就绪（" + Math.max(1, Math.round(r.size / 1024)) + " KB）");
+      return null;
+    }).catch(function (e2) {
+      ui.pubUploading = null;
+      if (!adding && idx >= 0) paintPubSlot(idx);
+      ui.addPhotoFor = null;
+      fail(e2, adding ? "补图失败" : "上传失败");
+    });
+  });
+
+  function act(a, node) {
+    var id = node ? node.getAttribute("data-id") : null;
+    switch (a) {
+      case "search":
+        ui.homeFocus = true;
+        ui.scrollFeed = true;
+        nav("#/home");
+        break;
+      case "home-search": {
+        /* 点搜索按钮时以当前可见输入框为准（防抖还没落盘也照样生效） */
+        var boxes = document.querySelectorAll("#home-q, #filter-q");
+        for (var i = 0; i < boxes.length; i++) {
+          if (!boxes[i].offsetParent) continue;
+          ui.homeQ = (boxes[i].value || "").trim();
+          break;
+        }
+        ui.homeFocus = true;
+        ui.scrollFeed = true;
+        viewHome();
+        break;
+      }
+      case "user-menu": {
+        var pop = document.getElementById("user-pop");
+        if (pop) {
+          pop.hidden = !pop.hidden;
+          if (node) node.setAttribute("aria-expanded", pop.hidden ? "false" : "true");
+        }
+        break;
+      }
+      case "show-agreement": showAgreement(); break;
+      case "show-privacy": showPrivacy(); break;
+      case "show-meetmap": showMeetMap(); break;
+      case "show-report": showReport(); break;
+      case "show-contact": showContact(); break;
+      case "verify": showVerify(); break;
+      case "close-agreement": document.getElementById("agr-mask").remove(); break;
+      case "close-modal": {
+        var mask = node ? node.closest(".modal-mask") : null;
+        if (mask) mask.remove();
+        break;
+      }
+      case "delete-account": showDeleteAccount(); break;
+      case "delete-orders": {
+        var dm = node ? node.closest(".modal-mask") : null;
+        if (dm) dm.remove();
+        nav("#/me/orders");
+        break;
+      }
+      case "edit-campus": showCampus(); break;
+      case "open-feedback": showFeedback(); break;
+      case "reset-settings":
+        saveSettings({
+          notifyMessage: true, notifyOrder: true, notifySystem: true, phoneVisibility: "deal"
+        }, "已恢复默认设置");
+        break;
+      case "do-verify": doVerify(); break;
+      case "pub-submit": submitPublish(); break;
+      case "open-bargain": openBargain(); break;
+      case "chat-emoji": {
+        var row = document.getElementById("emoji-row");
+        if (row) row.hidden = !row.hidden;
+        break;
+      }
+      case "retry": route(); break;
+      case "home-more": loadMoreHome(); break;
+      case "want-pub":
+        ui.pubMode = "want";
+        ui.pubTag = "";
+        nav("#/publish");
+        break;
+      case "notices-read":
+        api.me.markNoticesRead().then(function () {
+          S.meView = null;
+          refreshBadges();
+          toast("已全部标为已读");
+          viewNotices();
+        }).catch(function (e) { fail(e, "标记失败"); });
+        break;
+      case "retry-detail": viewDetail(app.dataset.retryId); break;
+      case "fav": toggleFav(id); break;
+      case "chat": openChat(id); break;
+      case "buy": buyGoods(id); break;
+      case "goods-off": changeGoods(id, "offShelf"); break;
+      case "goods-on": changeGoods(id, "onSale"); break;
+      case "mine-share": nav("#/me/publish"); break;
+      case "logout": doLogout(); break;
+      case "stub": toast("该入口见对应底图，本版未实现"); break;
+      default: toast("该入口见对应底图，本版未实现");
+    }
+  }
+
+  function showReview(orderId) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    var stars = 5;
+    function starHtml() {
+      var out = "";
+      for (var i = 1; i <= 5; i++) {
+        out += '<button type="button" class="' + (i <= stars ? "on" : "") + '" data-star="' + i +
+          '" aria-label="' + i + ' 星">★</button>';
+      }
+      return out;
+    }
+    mask.innerHTML = '<div class="modal"><h3>评价这笔交易</h3>' +
+      '<div class="m-sub">评价会公开在对方信誉页；每笔订单每方各可评价一次。</div>' +
+      '<div class="field" data-f="star"><label>评分</label><div class="star-row">' + starHtml() + "</div>" +
+      '<div class="emsg"></div></div>' +
+      '<div class="field" data-f="rv"><label for="rv-text">评价内容（选填）</label>' +
+      '<textarea id="rv-text" maxlength="300" placeholder="交易是否顺利？描述是否属实？"></textarea>' +
+      '<div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-rv-submit>提交评价</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var st = ev.target.closest("[data-star]");
+      if (st) {
+        stars = Number(st.getAttribute("data-star")) || 5;
+        mask.querySelector(".star-row").innerHTML = starHtml();
+        return;
+      }
+      var btn = ev.target.closest("[data-rv-submit]");
+      if (!btn) return;
+      var text = (mask.querySelector("#rv-text").value || "").trim();
+      var msg = mask.querySelector(".form-msg");
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.orders.review(orderId, stars, text).then(function () {
+        mask.remove();
+        toast("评价已提交，感谢你的反馈");
+        refreshBadges();
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交评价";
+        msg.textContent = e.message || "提交失败，请稍后重试";
+      });
+    });
+  }
+
+  function orderAction(id, what) {
+    if (what === "去支付") {
+      // 订单已在（"待付款"），直接进收银台，不必再确认面交信息
+      api.orders.detail(id).then(function (o) { openPay(null, o); })
+        .catch(function (e) { fail(e); });
+    } else if (what === "确认收货" || what === "确认已交付") {
+      api.orders.confirm(id).then(function (o) {
+        toast(o.status === "done" ? "双方都已确认，订单完成" : "已确认，等待对方确认（" + (o.pendingHint || "") + "）");
+        refreshBadges();
+        route();
+      }).catch(function (e) { fail(e, "确认失败"); });
+    } else if (what === "取消订单") {
+      api.orders.cancel(id).then(function () {
+        toast("订单已取消，商品已回到在售");
+        refreshBadges();
+        route();
+      }).catch(function (e) { fail(e, "取消失败"); });
+    } else if (what === "去评价") {
+      showReview(id);
+    } else if (what === "联系对方") {
+      api.orders.detail(id).then(function (o) { openChat(o.goodsId); })
+        .catch(function (e) { fail(e); });
+    } else {
+      toast("该动作见对应底图，本版未实现");
+    }
+  }
+
+  function toggleFav(goodsId) {
+    if (!S.me) { nav("#/goods/" + goodsId); toast("收藏需要先登录"); return; }
+    api.me.toggleFavorite(goodsId).then(function (r) {
+      toast(r.favorited ? "已加入收藏" : "已取消收藏");
+      refreshBadges();
+      route();
+    }).catch(function (e) { fail(e, "收藏失败"); });
+  }
+
+  function openChat(goodsId) {
+    if (!S.me) { S.pending = "#/goods/" + goodsId; location.hash = "#/login"; toast("私聊需要先登录"); return; }
+    api.conversations.open(goodsId).then(function (r) {
+      ui.chatId = r.convId;
+      nav("#/chat/" + r.convId);          // 会话 id 进 hash：可直达、可刷新、可回退
+    }).catch(function (e) { fail(e, "打开会话失败"); });
+  }
+
+  function openWantChat(wantId) {
+    if (!S.me) {
+      S.pending = "#/wants";     // 求购已独立成频道：登录后回到求购页，不是分类页
+      location.hash = "#/login";
+      toast("私聊需要先登录");
+      return;
+    }
+    api.conversations.openWant(wantId).then(function (r) {
+      ui.chatId = r.convId;
+      nav("#/chat/" + r.convId);
+    }).catch(function (e) { fail(e, "打开会话失败"); });
+  }
+
+  function buyGoods(goodsId) {
+    if (!S.me) { S.pending = "#/goods/" + goodsId; location.hash = "#/login"; toast("下单需要先登录"); return; }
+    api.goods.detail(goodsId).then(function (d) {
+      openPay(d.card, null);
+    }).catch(function (e) { fail(e, "下单失败"); });
+  }
+
+  function changeGoods(id, status) {
+    api.goods.changeStatus(id, status).then(function (d) {
+      toast(status === "offShelf" ? "已下架" : "已重新上架");
+      refreshBadges();
+      viewDetail(id);
+    }).catch(function (e) { fail(e, "改状态失败"); });
+  }
+
+  function doLogout() {
+    api.auth.logout().then(function () {
+      S.me = null; S.meView = null; S.badges = { m: 0, n: 0 };
+      toast("已退出登录");
+      location.hash = "#/login";
+      route();
+    }).catch(function () {
+      S.me = null; S.meView = null;
+      location.hash = "#/login";
+      route();
+    });
+  }
+
+  /* ============================================================
   /* 本阶段还没做的页面，路由暂不挂载 */
 })();
