@@ -361,8 +361,7 @@
       }
       /* 必须精确到「这一页」：不能只比前缀——"#/messages" 也是以 "#/me" 开头，
          结果点「消息」时「消息」和「我的」同时高亮（2026-11-16 cave 报的） */
-      var h = location.hash || "#/home";
-      var on = (h === t[0] || h.indexOf(t[0] + "/") === 0) ? " on" : "";
+      var on = location.hash.indexOf(t[0]) === 0 ? " on" : "";
       var bdg = t[0] === "#/messages" && S.badges.m ? '<span class="bdg">' + S.badges.m + "</span>" : "";
       var homeReset = t[0] === "#/home" ? " data-home-reset" : "";
       return '<button class="tab' + on + '" data-nav="' + t[0] + '"' + homeReset + ">" +
@@ -384,5 +383,3672 @@
   }
 
   /* ============================================================
-  /* 本阶段还没做的页面，路由暂不挂载 */
+   * 四、接口调用与错误处理
+   * ============================================================ */
+  function needLogin(h) {
+    return h === "#/publish" || h.indexOf("#/edit/") === 0 || h === "#/messages" ||
+      h === "#/notices" ||
+      h.indexOf("#/chat") === 0 ||
+      h.indexOf("#/me") === 0 || h === "#/credit" ||
+      h === "#/settings" || h.indexOf("#/order/") === 0;
+  }
+  /**
+   * 页面父级：所有「返回」都回父页面，不再用 history.back()。
+   * 浏览器历史在直达链接、刷新、登录跳转之后不可控（轻则回到登录页，重则 about:blank），
+   * 所以父级必须显式推导出来。详情/卖家页的父级是「来处列表」，其余是固定层级。
+   */
+  function parentOf(h) {
+    h = h || location.hash || "#/home";
+    /* 卖家主页是从商品详情（或列表）点进去的：父级就是上一页；
+       商品详情的父级是「来处列表」，不随详情互跳而改变 */
+    if (h.indexOf("#/seller/") === 0) return ui.sellerFrom || ui.from || "#/home";
+    if (h.indexOf("#/goods/") === 0) return ui.from || "#/home";
+    if (h.indexOf("#/chat") === 0) return "#/messages";
+    if (h === "#/notices") return "#/messages";
+    if (h.indexOf("#/me/") === 0) return "#/me";         // 我的发布 / 订单 / 收藏 / 信誉 → 个人中心
+    if (h === "#/settings" || h.indexOf("#/order/") === 0 || h.indexOf("#/edit/") === 0) return "#/me";
+    return "#/home";
+  }
+
+  /** 替换当前历史条目再渲染：登录成功、保存成功这类「完成态」用它，返回不会退回已完成的表单 */
+  function replaceHash(h) {
+    if (location.hash === h) { route(); return; }
+    if (history.replaceState) history.replaceState(null, "", h);
+    else location.hash = h;
+    route();
+  }
+
+  function nav(h) {
+    if (needLogin(h) && !S.me) {
+      S.pending = h;                       // 记住本来要去哪，登录后送回来（S01）
+      toast("这个动作需要先登录");
+      location.hash = "#/login";
+      return;
+    }
+    /* 进详情/卖家页时记住来处（首页/分类/求购/聊天…），返回才有确定的目的地；
+       详情之间互相跳转不覆盖来处，避免「返回」一层层退商品 */
+    if (h.indexOf("#/seller/") === 0 && location.hash.indexOf("#/seller/") !== 0) {
+      ui.sellerFrom = location.hash || "#/home";          // 卖家主页：回上一页（多半是商品详情）
+    }
+    if (h.indexOf("#/goods/") === 0 && !/^#\/(goods|seller)\//.test(location.hash || "#/home")) {
+      ui.from = location.hash || "#/home";                // 商品详情：回来源列表
+    }
+    if (location.hash === h) {   // 已在同一页（例如从消息页点同一个会话）：手动重渲染
+      route();
+      return;
+    }
+    location.hash = h;
+  }
+  /** 统一的失败处理：401 一律回到登录页并记住来处；其余把后端那句人话原样说给用户 */
+  function fail(e, prefix) {
+    if (e && e.isAuth) {
+      S.me = null;
+      S.pending = location.hash;
+      location.hash = "#/login";
+      toast("登录状态已失效，请重新登录");
+      return;
+    }
+    toast((prefix ? prefix + "：" : "") + (e && e.message ? e.message : "操作失败"));
+  }
+  function refreshBadges() {
+    if (!S.me) { S.badges = { m: 0, n: 0 }; return Promise.resolve(); }
+    return api.me.view().then(function (v) {
+      S.meView = v;
+      S.me = v.user;
+      S.badges = { m: v.unreadMessages, n: v.unreadNotices };
+    }).catch(function () { /* 徽标刷新失败不打断主流程 */ });
+  }
+
+  /* ============================================================
+   * 五、P01 登录与注册
+   *   验证码登录是主路径（S02）；密码登录保留给课堂演示（种子账号统一 123456）。
+   *   第三方登录整体撤下（cave 拍板）：Q03 本就未接入，挂着「敬请期待」反而占地方。
+   *   布局：桌面左图右表（图上压刊头），手机上图收成顶部横幅。
+   * ============================================================ */
+  /* ============================================================
+   * P01 登录与注册 —— 表单校验链（第五周《用户登录功能前端实现》教学点全部落地）
+   *   ① <form novalidate>：关浏览器原生提示，JS 统一校验
+   *   ② 校验函数返回错误文案（'' = 通过）
+   *   ③ 字段级错误 role="alert" ＋ aria-invalid 同步给读屏器
+   *   ④ 提交时一次性展示全部错误，焦点跳到第一个出错字段
+   *   ⑤ 提交中状态：按钮禁用＋文案，防重复提交
+   *   ⑥ input 时清掉该字段的旧错误；blur 时就地校验，问题尽早暴露
+   *   ⑦ 显示/隐藏密码切换（aria-pressed）
+   *   ⑧ 整体提示 role="status" aria-live="polite"
+   * 与课件示例的差别：账号校验走真实后端（fetch），不在前端写死演示账号。
+   * ============================================================ */
+  var FORM_RULES = {
+    "lg-phone": function (v) {
+      if (!v) return "请输入手机号";
+      if (!/^1[3-9]\d{9}$/.test(v)) return "手机号需为 11 位数字（1 开头）";
+      return "";
+    },
+    "lg-nick": function (v) {
+      if (!v) return "请输入昵称";
+      if (!/^[\u4e00-\u9fa5A-Za-z0-9_]{2,12}$/.test(v)) return "昵称需为 2—12 个字（中文、字母、数字或下划线）";
+      return "";
+    },
+    "lg-pwd": function (v) {
+      if (!v) return "请输入密码";
+      if (v.length < 6 || v.length > 32) return "密码需为 6—32 位";
+      return "";
+    }
+  };
+
+  function loginPage() {
+    /* 已登录还打开登录页，说明是从历史里退回来的：直接送回原目标或首页 */
+    if (S.me) {
+      var back = S.pending || "#/home";
+      S.pending = null;
+      replaceHash(back);
+      return;
+    }
+    var mode = ui.loginMode;
+    var isReg = mode === "register";
+
+    var tabs = [["password", "密码登录"], ["register", "注册"]]
+      .map(function (t) {
+        return '<button data-login-mode="' + t[0] + '" class="' + (mode === t[0] ? "on" : "") + '">' + t[1] + "</button>";
+      }).join("");
+
+    var phone = '<div class="field" data-f="phone"><label for="lg-phone">手机号</label>' +
+      '<input id="lg-phone" name="username" type="tel" inputmode="numeric" maxlength="11" autocomplete="username" placeholder="11 位手机号，例 13812340000">' +
+      '<div class="emsg" role="alert"></div></div>';
+
+    var pwdRow = '<div class="field" data-f="pwd"><label for="lg-pwd">密码</label>' +
+      '<div class="pwd-row">' +
+      '<input id="lg-pwd" name="password" type="password" autocomplete="' + (isReg ? "new-password" : "current-password") + '" placeholder="6—32 位">' +
+      '<button type="button" class="pwd-toggle" id="toggle-password" aria-label="显示密码" aria-pressed="false">显示</button></div>' +
+      '<div class="emsg" role="alert"></div></div>';
+
+    /* 用户协议（含校园交易公约）：登录与注册都必须勾选（cave 2026-10-19 的口径） */
+    var agree = '<label class="agree"><input type="checkbox" id="lg-agree">' +
+      "<span>我已阅读并同意<a class=\"agr-link\" data-act=\"show-agreement\">《同窗集用户协议》</a>" +
+      '<span class="agr-sub">（含校园交易公约）</span></span></label>' +
+      '<div class="emsg" id="lg-agree-err">请先阅读并勾选同意《同窗集用户协议》</div>';
+
+    var fields;
+    if (mode === "password") {
+      fields = phone + pwdRow;
+    } else {
+      fields = phone +
+        '<div class="field" data-f="nickname"><label for="lg-nick">昵称</label>' +
+        '<input id="lg-nick" name="nickname" maxlength="12" autocomplete="nickname" placeholder="2—12 个字">' +
+        '<div class="emsg" role="alert"></div></div>' +
+        '<div class="field" data-f="campus"><label for="lg-campus">校区</label>' +
+        '<select id="lg-campus" name="campus"><option>东校区</option><option>西校区</option></select>' +
+        '<div class="emsg" role="alert"></div></div>' +
+        pwdRow;
+    }
+
+    app.innerHTML =
+      '<div class="login-wrap">' +
+      /* 左：实拍图 ＋ 刊头（logo 的落点）；手机上收成顶部横幅 */
+      '<div class="login-art">' +
+        '<div class="la-brand"><span class="la-logo">同</span>' +
+          '<div><b>同窗集</b><span>TONGCHUANGJI · 校园好物流转</span></div></div>' +
+        '<div class="la-quote"><p>同窗之间，把闲置交给下一个需要的人。</p>' +
+          '<span>教材 · 宿舍大件 · 同校数码 ／ 仅校内面交（BR04）</span></div>' +
+      "</div>" +
+      /* 右：干净的表单纸面 */
+      '<div class="login-form"><div class="lf-inner">' +
+        '<div class="lf-kicker">' + (isReg ? "CREATE ACCOUNT" : "SIGN IN") + "</div>" +
+        '<h1 class="lf-title">' + (isReg ? "加入同窗集" : "欢迎回来") + "</h1>" +
+        '<p class="lf-sub">校园二手交易 · 资金平台托管（模拟）</p>' +
+        '<div class="seg">' + tabs + "</div>" +
+        '<form id="login-form" class="form-wrap" novalidate>' + fields + agree +
+          '<button type="submit" class="btn fill" id="submit-btn" style="width:100%">' +
+            (isReg ? "注册并登录" : "登录") + "</button>" +
+          '<p class="form-msg" id="form-message" role="status" aria-live="polite"></p>' +
+          '<div class="hint" style="text-align:center;margin-top:10px">' +
+            (isReg ? "新用户默认未认证，发布与私聊前需完成学生认证（BR01）"
+                   : "演示账号 13812340000（林晚）／13912342210（周奕），密码 123456") + "</div>" +
+        "</form>" +
+        '<div class="lf-browse"><a href="javascript:;" data-nav="#/home">先随便逛逛 ›</a></div>' +
+      "</div></div></div>";
+
+    /* 常态用户：登录页自动回填上次登录的手机号（只便利输入，不参与身份判断） */
+    if (!isReg) {
+      try {
+        var lastPhone = localStorage.getItem("tcj_last_phone");
+        if (lastPhone) document.getElementById("lg-phone").value = lastPhone;
+      } catch (e) { /* 隐私模式读不到就算了 */ }
+    }
+
+    bindLoginForm(isReg);
+  }
+
+  /* 登录/注册表单的事件绑定：submit / input / blur / 显示密码。
+     每次渲染都重新绑（页面是整树重绘的，旧监听随旧 DOM 一起丢弃）。 */
+  function bindLoginForm(isReg) {
+    var form = document.getElementById("login-form");
+    if (!form) return;
+    var submitBtn = document.getElementById("submit-btn");
+    var formMsg = document.getElementById("form-message");
+
+    function fieldIds() {
+      return isReg ? ["lg-phone", "lg-nick", "lg-pwd"] : ["lg-phone", "lg-pwd"];
+    }
+    function setErr(id, msg) {
+      var input = document.getElementById(id);
+      var box = input.closest(".field");
+      box.querySelector(".emsg").textContent = msg;
+      box.classList.toggle("err", !!msg);
+      input.setAttribute("aria-invalid", msg ? "true" : "false");
+    }
+    function validateField(id) {
+      var input = document.getElementById(id);
+      var v = id === "lg-pwd" ? input.value : input.value.trim();   // 密码不 trim，空格也是密码的一部分
+      var msg = FORM_RULES[id](v);
+      setErr(id, msg);
+      return msg;
+    }
+
+    /* submit：一次性展示全部错误（含协议闸门），焦点跳到第一个出错的地方 */
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      formMsg.textContent = "";
+      var firstBad = null;
+      fieldIds().forEach(function (id) {
+        if (validateField(id) && !firstBad) firstBad = document.getElementById(id);
+      });
+      var agreeOk = agreed();
+      document.getElementById("lg-agree-err").style.display = agreeOk ? "none" : "block";
+      if (!firstBad && !agreeOk) firstBad = document.getElementById("lg-agree");
+      if (firstBad) { firstBad.focus(); return; }
+
+      /* 提交中状态：禁用＋文案，接口回来才恢复 —— 防手抖双击发两单 */
+      submitBtn.disabled = true;
+      submitBtn.textContent = isReg ? "注册中…" : "登录中…";
+      var req = isReg
+        ? api.auth.register({
+            phone: document.getElementById("lg-phone").value.trim(),
+            nickname: document.getElementById("lg-nick").value.trim(),
+            campus: document.getElementById("lg-campus").value,
+            password: document.getElementById("lg-pwd").value
+          })
+        : api.auth.login(document.getElementById("lg-phone").value.trim(),
+                         document.getElementById("lg-pwd").value);
+
+      req.then(function (me) {
+        formMsg.textContent = "";
+        if (!isReg) {
+          try { localStorage.setItem("tcj_last_phone", document.getElementById("lg-phone").value.trim()); } catch (e) {}
+        }
+        afterLogin(me);
+      }).catch(function (e) {
+        if (e.status === 400 && e.data && typeof e.data === "object") {
+          /* 服务端逐字段点名（@Valid）→ 映射到前端字段就地标红 */
+          var map = { phone: "lg-phone", nickname: "lg-nick", password: "lg-pwd" };
+          Object.keys(e.data).forEach(function (k) { if (map[k]) setErr(map[k], e.data[k]); });
+          formMsg.textContent = "请按上面的红字提示修改后再提交";
+        } else {
+          formMsg.textContent = e.message || (isReg ? "注册失败，请重试" : "账号或密码错误，请重试");
+        }
+      }).then(function () {
+        submitBtn.disabled = false;
+        submitBtn.textContent = isReg ? "注册并登录" : "登录";
+      });
+    });
+
+    /* input：改了就清该字段的旧错误；blur：离开就地校验 */
+    fieldIds().forEach(function (id) {
+      var input = document.getElementById(id);
+      input.addEventListener("input", function () {
+        var box = input.closest(".field");
+        if (box.classList.contains("err")) setErr(id, "");
+        formMsg.textContent = "";
+      });
+      input.addEventListener("blur", function () {
+        validateField(id);
+      });
+    });
+
+    /* 显示/隐藏密码（aria-pressed 同步，切完把焦点还给输入框） */
+    var pwdInput = document.getElementById("lg-pwd");
+    document.getElementById("toggle-password").addEventListener("click", function () {
+      var hidden = pwdInput.type === "password";
+      pwdInput.type = hidden ? "text" : "password";
+      this.textContent = hidden ? "隐藏" : "显示";
+      this.setAttribute("aria-label", hidden ? "隐藏密码" : "显示密码");
+      this.setAttribute("aria-pressed", String(hidden));
+      pwdInput.focus();
+    });
+  }
+
+  /* 表单内字段的就地报错（发布页等也在用） */
+  function fieldError(name, msg) {
+    var box = document.querySelector('[data-f="' + name + '"]');
+    if (!box) { toast(msg); return; }
+    box.classList.add("err");
+    var m = box.querySelector(".emsg");
+    if (m) m.textContent = msg;
+    box.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  /* 登录/注册前的协议闸门：submit 里统一校验 */
+  function agreed() {
+    var c = document.getElementById("lg-agree");
+    return !!(c && c.checked);
+  }
+
+  /* 《同窗集用户协议》：把原来的「用户协议」与「校园交易公约」合并成一份，全文弹层阅读 */
+  function showAgreement() {
+    var paras = [
+      ["一、账号与实名认证", "同窗集仅面向本校在读学生开放。一人一号，注册账号须绑定本人手机号。发布商品、发起私聊前须完成学生认证；未认证用户无法使用上述功能（规则 BR01）。"],
+      ["二、校园交易公约", "1. 本平台仅限本校学生之间交易，不接受校外人员与商家入驻。\n2. 交易方式仅限校内公共地点当面交割，不提供邮寄与跑腿（规则 BR04）。\n3. 交易时应当面验货：数码产品当场开机查验，图书当场核对版本与品相。"],
+      ["三、资金托管（模拟）", "平台提供资金托管功能，买家付款后货款由平台保管，买家确认收货后才会打给卖家。注意：本平台为课程项目，托管为模拟功能，不发生任何真实资金流转。"],
+      ["四、信誉分", "交易完成后双方互相评价，信誉分累积并公开可见（未产生评价时显示「新同学」，未录入不等于 0 分）。信誉分是其他同学判断是否交易的重要依据。"],
+      ["五、商品信息责任", "卖家对商品描述的真实性负责，须如实标注成色、瑕疵与配件情况。已进入交易的商品在托管期内不得擅自转卖他人。"],
+      ["六、联系方式的保护", "手机号等联系方式在订单进入托管后才向交易对方可见；其余场景下他人无法看到你的联系方式（规则 BR12）。"],
+      ["七、禁止行为", "禁止发布违法违规商品、虚假信息、非本人所有的物品；禁止引导脱离平台私下转账——脱离平台交易产生的损失由交易双方自行承担。"],
+      ["八、协议的说明", "本协议为《同窗集》课程项目演示文本，与真实平台条款形制一致，供教学演示使用。勾选「我已阅读并同意」即表示你已阅读并接受以上全部内容。"]
+    ];
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.id = "agr-mask";
+    mask.innerHTML = '<div class="modal agr-modal"><h3>同窗集用户协议</h3>' +
+      '<div class="m-sub">含《校园交易公约》· 请在勾选前完整阅读</div>' +
+      '<div class="agr-body">' + paras.map(function (p) {
+        return "<h4>" + p[0] + "</h4><p>" + esc(p[1]) + "</p>";
+      }).join("") + "</div>" +
+      '<button class="btn fill" style="width:100%;margin-top:14px" data-act="close-agreement">我已读完</button></div>';
+    app.appendChild(mask);
+  }
+
+  function afterLogin(me) {
+    S.me = me;
+    var back = S.pending;               // 被拦截的页面优先（S01 异常验收）
+    S.pending = null;
+    return refreshBadges().then(function () {
+      /* replace 而不是 push：登录页那条历史被目标页顶掉，登录后按返回不会再回到登录页。
+         replaceHash 内部只调用一次 route()，不再和 hashchange 撞成双重渲染。 */
+      replaceHash(back || "#/home");
+      toast("欢迎回来，" + me.nickname);
+    });
+  }
+
+  /* ============================================================
+   * 六、首页商品流（P03）—— 首页优先给商品，社区只做辅助入口（铁律①）
+   *
+   * 卡片是 F1「热卖卡」（cave 2026-10-14 定）：图 1:1 主导、价格比标题大、
+   * 热度（浏览/想要）进卡、卖家头像＋信誉垫底、hover 浮出「想要/聊一聊」。
+   * 依据：闲鱼商品卡解剖 ＋ 电商网格规范（见 artifacts/style-demo/index-feed.html）。
+   * 角标只做有数据依据的：0 元送（价格=0 推得）与状态角标；
+   * 「新上/急出」需要后端字段，不硬造。
+   * ============================================================ */
+  /* ---------- v1 首页桌面区块（设计稿：hero／悬浮卡舞台／品类入口卡／信任条／页脚） ----------
+     数据口径：hero 统计只用真实计数；设计稿里编的数字（4,286 件、0.4% 纠纷率）一律不搬。
+     这些区块只在桌面展示（CSS <720px 隐藏），手机首页保持「分类页签＋商品流」的紧凑形态。 */
+  var CAT_COPY = {
+    "CAT-BOOK": { ic: "📘", p: "按课程与专业找教材和笔记，毕业清书、开学找书都在这。" },
+    "CAT-DORM": { ic: "🪑", p: "桌子、小冰箱、收纳、自行车——本栋楼自提最划算。" },
+    "CAT-DIGI": { ic: "🎧", p: "手机、平板、耳机。当面验机再付款，卖家跑不了。" }
+  };
+
+  function v1Hero(stats, hot) {
+    var tags = [];
+    S.categories.forEach(function (c) {
+      (c.tags || []).forEach(function (t) { if (tags.indexOf(t) < 0 && tags.length < 6) tags.push(t); });
+    });
+    var stage;
+    if (hot && hot.length) {
+      var slots = [["fc1", ""], ["fc2", "最多人浏览"], ["fc3", ""]];
+      stage = '<div class="stage">' + hot.slice(0, 3).map(function (g, i) {
+        var sl = slots[i];
+        return '<div class="fcard ' + sl[0] + '" data-nav="#/goods/' + esc(g.id) + '">' +
+          (sl[1] ? '<span class="badge">' + sl[1] + "</span>" : "") +
+          '<div class="fimg">' + imgbox(g.cover, "", g.images) + "</div>" +
+          '<div class="fbody"><h4>' + esc(g.title) + "</h4>" +
+          '<div class="fp"><b>' + money(g.priceText) + "</b></div>" +
+          '<span class="fcap">' + esc(g.campus) + " · 校内面交</span></div></div>";
+      }).join("") + "</div>";
+    } else {
+      stage = '<div class="stage"></div>';
+    }
+    return '<div class="vwrap"><section class="hero">' +
+      "<div>" +
+      '<span class="pill"><span class="ic">🛡</span>仅限本校同学 · 学号实名认证</span>' +
+      "<h1>学长学姐的好东西<br><em>半价</em>归你</h1>" +
+      '<p class="hero-sub">教材、宿舍大件、数码好物——校园里流通最多的三样东西。<b>同校面交，下楼就能拿</b>，不用等快递。</p>' +
+      '<div class="hero-tags"><span class="lbl">热门关键词</span>' +
+      tags.map(function (t) { return '<span class="ht" data-home-q="' + esc(t) + '">' + esc(t) + "</span>"; }).join("") +
+      "</div>" +
+      '<div class="hero-stats">' +
+      "<div><b>" + stats.onsale + "<i>件</i></b><span>在售好物</span></div>" +
+      "<div><b>" + stats.wants + "<i>条</i></b><span>求购中</span></div>" +
+      "<div><b>" + S.categories.length + "<i>类</i></b><span>商品分类</span></div>" +
+      "<div><b>2<i>个</i></b><span>校区互通</span></div>" +
+      "</div></div>" + stage + "</section></div>";
+  }
+
+  function v1Cats() {
+    return '<div class="vwrap"><div class="sec-head"><div><h2>你想找什么</h2>' +
+      "<p>三大品类随你挑，点开就是这一类的全部在卖。</p></div></div>" +
+      '<div class="vcats">' + S.categories.map(function (c) {
+        var cp = CAT_COPY[c.id] || { ic: "📦", p: c.name + "类目下的好物。" };
+        var catKey = String(c.id).replace("CAT-", "").toLowerCase();
+        return '<div class="vcat" data-cat="' + esc(c.id) + '">' +
+          '<div class="vcat-art has-img"><img src="/img/cats/' + esc(catKey) +
+          '.jpg" alt="' + esc(c.name) + '专区" loading="lazy"></div>' +
+          '<div class="vcat-body"><h3>' + esc(c.name) + '<span class="go">→</span></h3>' +
+          "<p>" + cp.p + "</p>" +
+          '<div class="vcat-tags">' + (c.tags || []).map(function (t) {
+            return '<span data-home-tag="' + esc(t) + '" data-tag-cat="' + esc(c.id) + '">' + esc(t) + "</span>";
+          }).join("") +
+          "</div></div></div>";
+      }).join("") +
+        "</div></div>";
+  }
+
+  /* 信任条：四条全部对应真实业务规则，不写做不到的承诺（Q01 资金流是模拟，就明说模拟） */
+  function v1Trust() {
+    var items = [
+      ["🛡", "学号实名", "认证后才能发布与私聊，校外人员进不来（BR01）"],
+      ["📍", "同校面交", "只做校内当面交易，不跑腿不快递（BR04）"],
+      ["⭐", "信誉分", "每单互评累积，分数在卖家主页公开可见"],
+      ["🤝", "托管资金（模拟）", "收款走平台模拟托管，货款当面两清"]
+    ];
+    return '<div class="vwrap"><div class="vtrust">' + items.map(function (t) {
+      return '<div class="t"><div class="vt-ic">' + t[0] + "</div><div><h4>" + t[1] + "</h4><p>" + t[2] + "</p></div></div>";
+    }).join("") + "</div></div>";
+  }
+
+  function v1Foot() {
+    return '<footer class="vfoot"><div class="vwrap vfoot-in">' +
+      "<p>同窗集 · 校园好物流转 &nbsp;|&nbsp; 仅限本校学号认证用户交易 &nbsp;|&nbsp; 数据来自服务端真实接口</p>" +
+      '<nav><span data-act="show-agreement">交易规则</span><span data-act="show-meetmap">面交点地图</span>' +
+      '<span data-act="show-report">举报与申诉</span><span data-act="show-contact">联系我们</span></nav></div></footer>';
+  }
+
+  /* ---------- 首页筛选区（分类 / 标签 / 排序 / 关键词 / 结果计数） ----------
+     一条筛选带把「我在看什么、筛到了什么」说清楚：
+     分类走 data-cat（与顶部页签同一个状态），标签走后端 tag 参数，
+     排序只有后端真的支持的四种，不摆做不到的选项。 */
+  function allTags() {
+    var out = [];
+    S.categories.forEach(function (c) {
+      (c.tags || []).forEach(function (t) {
+        if (out.indexOf(t) < 0) out.push(t);
+      });
+    });
+    return out;
+  }
+
+  function homeFilterBar(total) {
+    var cat = ui.homeCat;
+    var q = (ui.homeQ || "").trim();
+    var catObj = S.categories.filter(function (c) { return c.id === cat; })[0];
+    var tagPool = cat === "all" ? allTags() : (catObj ? (catObj.tags || []) : []);
+    if (ui.homeTag && tagPool.indexOf(ui.homeTag) < 0) tagPool = [ui.homeTag].concat(tagPool);
+
+    var chips = '<button class="fb-chip' + (cat === "all" ? " on" : "") + '" data-cat="all">全部</button>' +
+      S.categories.map(function (c) {
+        return '<button class="fb-chip' + (cat === c.id ? " on" : "") + '" data-cat="' + esc(c.id) + '">' +
+          esc(c.name) + "</button>";
+      }).join("");
+
+    var tagChips = tagPool.length && (cat !== "all" || ui.homeTag)
+      ? '<div class="fb-tags"><span class="fb-label">标签</span>' +
+        tagPool.map(function (t) {
+          return '<button class="fb-tag' + (ui.homeTag === t ? " on" : "") + '" data-home-tag="' +
+            esc(t) + '">' + esc(t) + "</button>";
+        }).join("") +
+        (ui.homeTag ? '<button class="fb-tag fb-tag-off" data-home-tag="">不限</button>' : "") +
+        "</div>"
+      : "";
+
+    var sorts = [["latest", "最新"], ["hot", "最多想要"], ["priceAsc", "价格 ↑"], ["priceDesc", "价格 ↓"]];
+    var sortHtml = '<div class="fb-sort">' + sorts.map(function (s) {
+      var on = (ui.homeSort || "latest") === s[0];
+      return '<button class="' + (on ? "on" : "") + '" data-sort="' + s[0] + '">' + s[1] + "</button>";
+    }).join("") + "</div>";
+
+    /* 当前筛选已经由分类 chip / 标签 chip / 排序按钮 / 搜索框自己表达，
+       这里只留结果数与「清除」；再重复一遍文字会把这一行挤成两行。 */
+    var hasFilter = cat !== "all" || !!ui.homeTag || !!q || (ui.homeSort || "latest") !== "latest";
+
+    return '<div class="filterbar" id="home-filter"><div class="fb-in">' +
+      '<div class="fb-top">' +
+        '<div class="fb-search">' + ICONS.search +
+          '<input id="filter-q" placeholder="搜教材、数码、宿舍大件…" value="' + esc(q) + '" aria-label="搜索商品">' +
+          '<button data-act="home-search">搜索</button></div>' +
+      "</div>" +
+      '<div class="fb-cats">' + chips + "</div>" +
+      tagChips +
+      '<div class="fb-foot">' + sortHtml +
+        '<div class="fb-meta"><span>共 <b>' + (total == null ? "—" : total) + "</b> 件</span>" +
+          (hasFilter
+            ? '<button class="fb-clear" data-act="clear-filters" title="清除筛选">清除</button>'
+            : "") +
+        "</div>" +
+      "</div></div></div>";
+  }
+
+  /* 首屏骨架：与商品卡同版式，别让筛选带下面空一块 */
+  function feedSkeleton() {
+    var cards = "";
+    for (var i = 0; i < 8; i++) {
+      cards += '<div class="gcard skel" aria-hidden="true"><div class="sk-img"></div>' +
+        '<div class="sk-body"><span class="sk-line w70"></span><span class="sk-line w40"></span>' +
+        '<span class="sk-line w55"></span></div></div>';
+    }
+    return '<div class="grid">' + cards + "</div>";
+  }
+
+  /* ============================================================
+   * 六、首页商品流（P03）—— 首页优先给商品，社区只做辅助入口（铁律①）
+   * ============================================================ */
+  /* 首页商品卡：render 与「加载更多」共用同一份结构，避免追加的卡片和首屏长得不一样 */
+  function homeCard(g) {
+    /* 角标：0 元送 > 状态角标，一卡只出一个 */
+    var badge = g.price === 0 && g.status === "onSale"
+      ? '<span class="cover-bdg free">0 元送</span>'
+      : (g.status !== "onSale"
+        ? '<span class="cover-bdg st ' + esc(g.status) + '">' + esc(g.statusLabel) + "</span>"
+        : "");
+    var rep = g.sellerRep == null ? "新同学" : "信誉 " + g.sellerRep;
+    return '<div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' +
+      '<div class="gcover">' + badge +
+        '<button class="glove" data-fav="' + esc(g.id) + '" aria-label="收藏">' + ICONS.heart + "</button>" +
+        imgbox(g.cover, "", g.images) + "</div>" +
+      '<div class="info">' +
+        '<div class="t">' + esc(g.title) + "</div>" +
+        '<div class="prow"><span class="p price">' + money(g.priceText) + '</span>' +
+          '<span class="ptag">' + esc(g.tag || "") + "</span></div>" +
+        '<div class="heat"><span>👁 ' + g.views + " 浏览</span><span>♡ " + g.asks + " 人想要</span></div>" +
+        '<div class="seller-line">' + avatarHtml(g.sellerName, g.sellerId, "sm") +
+          '<span class="nm">' + esc(g.sellerName) + '</span><span class="rep">' + rep + "</span></div>" +
+      "</div>" +
+      '<div class="quick"><button data-fav="' + esc(g.id) + '">♡ 想要</button>' +
+        '<button data-chat-goods="' + esc(g.id) + '">💬 聊一聊</button></div>' +
+      "</div>";
+  }
+
+  function feedBottom(loaded, total) {
+    if (loaded < total) {
+      return '<div class="endhint"><button class="btn ghost" data-act="home-more">加载更多（还有 ' +
+        (total - loaded) + " 件）</button></div>";
+    }
+    return '<div class="endhint">已显示全部 ' + total + " 件</div>";
+  }
+
+  /** 加载下一页：只换 #home-feed 的内容，不重绘整页，滚动位置不跳 */
+  function loadMoreHome() {
+    if (!ui.homeQuery) return;
+    var btn = document.querySelector('[data-act="home-more"]');
+    if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
+
+    var query = ui.homeQuery;
+    var keyNow = (query.cat || "") + "|" + (query.tag || "") + "|" + (query.q || "") + "|" + query.sort;
+    api.goods.list({
+      cat: query.cat, tag: query.tag, q: query.q, sort: query.sort,
+      status: "onSale,reserved,needPhoto", page: (ui.homePage || 1) + 1, size: 20
+    }).then(function (page) {
+      // 请求期间用户换了筛选/排序：这批结果作废，别续到新列表后面
+      if (ui.homeKey !== keyNow) return;
+      var seen = {};
+      ui.homeItems.forEach(function (g) { seen[g.id] = 1; });
+      (page.items || []).forEach(function (g) { if (!seen[g.id]) ui.homeItems.push(g); });
+      ui.homePage = page.page || ((ui.homePage || 1) + 1);
+      ui.homeTotal = page.total == null ? ui.homeTotal : page.total;
+
+      var box = document.getElementById("home-feed");
+      if (box) {
+        box.innerHTML = '<div class="grid">' + ui.homeItems.map(homeCard).join("") + "</div>" +
+          feedBottom(ui.homeItems.length, ui.homeTotal);
+      }
+    }).catch(function (e) {
+      if (btn) { btn.disabled = false; btn.textContent = "加载更多"; }
+      fail(e, "加载更多失败");
+    });
+  }
+
+  function viewHome() {
+    var token = ++renderToken;
+    var cat = ui.homeCat;
+    var q = (ui.homeQ || "").trim();
+    /* 筛选态（分类/标签/关键词）把营销区块收起来：筛选带和商品直接顶到导航下面，
+       否则桌面端 hero 太高，点分类后首屏看起来毫无变化。 */
+    /* 筛选组合变了就把「已加载」清空，否则加载更多会把上一个筛选的商品续进来 */
+    /* 与 loadMoreHome 里的 keyNow 用同一套规范化：分类 "all" 视同空 */
+    var feedKey = (cat === "all" ? "" : cat) + "|" + (ui.homeTag || "") + "|" + q + "|" + (ui.homeSort || "latest");
+    if (ui.homeKey !== feedKey) {
+      ui.homeKey = feedKey;
+      ui.homeItems = [];
+      ui.homePage = 0;
+      ui.homeTotal = 0;
+    }
+
+    var compact = cat !== "all" || !!ui.homeTag || !!q;
+    var wasCompact = ui.lastCompact;
+    if (compact && !wasCompact) ui.scrollFeed = true;
+    if (!compact && wasCompact) ui.scrollFeed = false;   // 回到首页视图时直接回顶，不留在半截
+    ui.lastCompact = compact;
+    /* 搜索时输入框会被整页重渲染冲掉，记下要还焦点（不打断打字） */
+    var keepFocus = !!ui.homeFocus;
+    function paint(html) {
+      shell(html, { home: true });   // 首页顶栏带搜索框（v1 桌面导航）
+      /* 桌面首页 hero 很高：点分类/排序后如果什么都不滚，用户会以为按钮没反应。
+         离开筛选态（回到全部/清空搜索）时直接回顶。 */
+      if (!compact && wasCompact) {
+        ui.scrollFeed = false;
+        window.scrollTo(0, 0);
+      } else if (ui.scrollFeed) {
+        ui.scrollFeed = false;
+        var fb = document.getElementById("home-filter");
+        if (fb) {
+          var top = fb.getBoundingClientRect().top + window.scrollY -
+            (window.innerWidth >= 720 ? 118 : 66);
+          if (window.scrollY < top - 40) window.scrollTo(0, Math.max(0, top));
+        }
+      }
+      if (!keepFocus) return;
+      var caret = ui.homeCaret;
+      ui.homeCaret = null;
+      var boxes = document.querySelectorAll("#home-q, #filter-q");
+      for (var i = 0; i < boxes.length; i++) {
+        if (!boxes[i].offsetParent) continue;
+        boxes[i].focus();
+        var len = boxes[i].value.length;
+        var a = caret && caret[0] != null ? Math.min(caret[0], len) : len;
+        var b = caret && caret[1] != null ? Math.min(caret[1], len) : len;
+        try { boxes[i].setSelectionRange(a, b); } catch (e2) {}
+        break;
+      }
+    }
+
+    var notices = S.meView && S.meView.unreadNotices
+      ? '<div class="notice"><span class="n-ico">🔒</span><p>' +
+        S.meView.notices.filter(function (n) { return !n.read; })
+          .map(function (n) { return esc(n.text); }).join('<span class="sep">·</span>') + "</p></div>"
+      : "";
+
+    function v1Sections() {
+      return v1Hero(S.v1stats || { onsale: "—", wants: "—" }, S.v1hot) + v1Cats() + v1Trust();
+    }
+    function v1Block() {
+      return compact ? "" : v1Sections();
+    }
+
+    /* v1 桌面区块：先按缓存画（首屏不等请求），数据到齐后由 render() 重排 */
+    paint(v1Block() + homeFilterBar(null) + notices + feedSkeleton());
+
+    /* 真实计数与热门三件：在售总数（status=onSale 的 total）、求购条数、按热度前三。
+       hero 统计没有一条是编的：在售/求购来自接口，分类数来自元数据。 */
+    var lastPage = null;
+    var statsP = Promise.all([
+      api.goods.list({ status: "onSale", page: 1, size: 3, sort: "hot" }),
+      api.wants().catch(function () { return []; })
+    ]).then(function (rs) {
+      S.v1stats = { onsale: rs[0].total, wants: (rs[1] || []).length };
+      S.v1hot = rs[0].items || [];
+      return true;
+    });
+
+    function render(page) {
+      var items = ui.homeItems && ui.homeItems.length ? ui.homeItems : (page.items || []);
+      var grid = items.map(homeCard).join("");
+
+      var inner;
+      if (items.length) {
+        inner = '<div id="home-feed"><div class="grid">' + grid + "</div>" +
+          feedBottom(items.length, page.total) + "</div>";
+      } else if (q) {
+        inner = blockEmpty("🔍", '没有找到「' + q + '」相关的商品',
+          "换个关键词试试，或者点发布把你要卖的挂上来",
+          '<button class="btn ghost sm" data-act="clear-q">清除搜索</button>');
+      } else if (ui.homeTag) {
+        inner = blockEmpty("🏷️", '没有「' + ui.homeTag + '」标签的商品',
+          "换个标签，或回到全部看看别的同学在卖什么",
+          '<button class="btn ghost sm" data-act="clear-filters">清除筛选</button>');
+      } else if (cat !== "all") {
+        inner = blockEmpty("📦", "这个分类还没有商品",
+          "换个分类看看，或者你来发第一件（发布时可传实拍图，不传走 72 小时待补图）",
+          '<button class="btn ghost sm" data-act="clear-filters">看全部商品</button>');
+      } else {
+        inner = blockEmpty("📦", "还没有商品", "第一件闲置等你来挂上来",
+          '<button class="btn ghost sm" data-nav="#/publish">去发布</button>');
+      }
+
+      var sortName = ui.homeSort === "hot" ? "最多人想要"
+        : ui.homeSort === "priceAsc" ? "价格从低到高"
+        : ui.homeSort === "priceDesc" ? "价格从高到低" : "最新发布";
+      var secHead = '<div class="vwrap"><div class="sec-head"><div><h2>' + sortName + "</h2>" +
+        "<p>本校同学发布的商品 · 共 " + page.total + " 件</p></div></div></div>";
+
+      paint(v1Block() + (compact ? "" : secHead) + homeFilterBar(page.total) +
+        notices + inner + v1Foot());
+    }
+
+    /* 统计到得比主列表晚时，若页面已渲染且用户没在输入框里打字，就补一次重排 */
+    statsP.then(function () {
+      if (token !== renderToken || !lastPage) return;
+      var box = document.querySelector("#home-q, #filter-q");
+      if (keepFocus && box && document.activeElement === box) return;
+      render(lastPage);
+    });
+
+    api.goods.list({
+        cat: cat === "all" ? null : cat,
+        tag: ui.homeTag || null,
+        q: q || null,
+        sort: ui.homeSort || "latest",
+        status: "onSale,reserved,needPhoto", page: 1, size: 20
+      })
+      .then(function (page) {
+        if (token !== renderToken) return;
+        lastPage = page;
+        ui.homeItems = page.items || [];
+        ui.homePage = page.page || 1;
+        ui.homeTotal = page.total || 0;
+        ui.homeQuery = { cat: cat === "all" ? null : cat, tag: ui.homeTag || null,
+                         q: q || null, sort: ui.homeSort || "latest" };
+        render(page);
+      })
+      .catch(function (e) {
+        if (token !== renderToken) return;
+        paint(v1Block() + homeFilterBar(null) + notices + blockError(e));
+      });
+  }
+
+  /* ============================================================
+   * 七、商品详情（P06）
+   * ============================================================ */
+  /** 子页面面包屑：返回 ＋ 首页 / 分类 / 当前页（桌面端显示） */
+  function crumbBarHtml(catId, catName, cur) {
+    return '<button class="cb-back" data-nav="' + esc(parentOf(location.hash)) + '" aria-label="返回上一页">'
+      + ICONS.back + " 返回</button>" +
+      '<a class="cb-link" data-nav="#/home">首页</a>' +
+      (catId && catName
+        ? '<span class="cb-sep">/</span><a class="cb-link" data-cat="' + esc(catId) + '">' + esc(catName) + "</a>"
+        : "") +
+      '<span class="cb-sep">/</span><span class="cb-cur">' + esc(cur || "") + "</span>";
+  }
+
+  /** 通用面包屑：没有自定义 crumb 的二级页也保证有「返回 + 首页」两条路（仅桌面显示） */
+  function autoCrumb(cur) {
+    return '<button class="cb-back" data-nav="' + esc(parentOf(location.hash)) + '" aria-label="返回上一页">' +
+      ICONS.back + " 返回</button>" +
+      '<a class="cb-link" href="javascript:;" data-nav="#/home" data-home-reset>首页</a>' +
+      '<span class="cb-sep">/</span><span class="cb-cur">' + esc(cur || "") + "</span>";
+  }
+
+  function viewDetail(id) {
+    var token = ++renderToken;
+    shell(blockLoading("正在打开商品…"), { title: "商品详情", noTab: true, search: false });
+
+    api.goods.detail(id).then(function (d) {
+      if (token !== renderToken) return;
+      var g = d.card;
+      var s = d.seller || {};
+      var own = g.mine;
+
+      /* 状态横幅：每种状态都要说清「现在能不能买、该干什么」 */
+      var banner = "";
+      if (d.activeHint) {
+        var cls = g.status === "needPhoto" ? "danger" : (g.status === "reserved" ? "warn" : "info");
+        banner = '<div class="banner ' + cls + '"><span>!</span><span><b>交易进行中</b>' + esc(d.activeHint) + "</span></div>";
+      } else if (g.status === "needPhoto") {
+        banner = '<div class="banner danger"><span>!</span><span><b>待补图</b>发布后 72 小时内未补实物图将自动下架（BR07）。</span></div>';
+      } else if (g.status === "soldOut") {
+        banner = '<div class="banner neutral"><span>·</span><span><b>已售出</b>看看卖家的其他在售商品吧。</span></div>';
+      } else if (g.status === "offShelf") {
+        banner = '<div class="banner neutral"><span>·</span><span><b>已下架</b>这件商品暂时不卖了。</span></div>';
+      }
+
+      var kv = (d.spec || []).map(function (sp) {
+        return "<div>" + esc(sp.label) + "</div><div>" + esc(sp.value || "—") + "</div>";
+      }).join("") || '<div>暂无</div><div>—</div>';
+
+      var actions;
+      if (own) {
+        actions = (g.status === "onSale" || g.status === "reserved" || g.status === "needPhoto"
+            ? '<button class="btn ghost" data-act="goods-off" data-id="' + esc(g.id) + '">下架</button>'
+            : '<button class="btn ghost" data-act="goods-on" data-id="' + esc(g.id) + '">重新上架</button>') +
+          '<button class="btn fill" data-act="mine-share">去我的发布管理</button>';
+      } else {
+        var favBtn = '<button class="icon-act" data-act="fav" data-id="' + esc(g.id) + '">' + ICONS.heart +
+          "<span>" + (d.favorited ? "已收藏" : "收藏") + "</span></button>";
+        var chatBtn = '<button class="btn ghost" data-act="chat" data-id="' + esc(g.id) + '">' + ICONS.chat + "聊一聊</button>";
+        if (g.status === "onSale") {
+          actions = favBtn + chatBtn + '<button class="btn fill" data-act="buy" data-id="' + esc(g.id) + '">立即购买</button>';
+        } else {
+          actions = favBtn + chatBtn + '<button class="btn fill" disabled>' + esc(g.statusLabel) + "，暂不可拍</button>";
+        }
+        actions += '<button class="tb-btn" data-report="goods" data-rid="' + esc(g.id) + '">举报</button>';
+      }
+
+      /* 图集：主图 ＋ 缩略条。
+         原来是两张 4:3 大图竖着叠（桌面上一列 700px 高，右栏只有 500），
+         左边空、右边挤，页面重心整个歪掉；现在主图 1:1（手机 4:3），
+         卖家传的第二张缩成 76px 的缩略图，跟在主图下面。 */
+      var hasImgs = g.images && g.images.length;
+      /* 缩略条只在真有第二张时出现：一张图配一个「＋」空槽看着像是没传完 */
+      var thumbs = "";
+      if (hasImgs && g.images.length > 1) {
+        thumbs = imgbox(g.cover, "g-thumb", [g.images[1]]) +
+          '<div class="imgbox g-slot g-thumb" title="想看细节可私聊卖家要图">' +
+            '<span class="g-slot-ico">＋</span></div>';
+      }
+      var gNote = !hasImgs
+        ? '<div class="g-note">卖家还未上传实物图，可先私聊要求补拍；72 小时内不补将自动下架（BR07）</div>'
+        : (g.images.length < 2 ? '<div class="g-note">卖家只传了一张，想看细节可以私聊要图。</div>' : "");
+
+      shell(
+        '<div class="detail-cols">' +
+        '<div class="d-media">' +
+        '<div class="gallery">' +
+        imgbox(g.cover, "g-main", hasImgs ? [g.images[0]] : null) +
+        (thumbs ? '<div class="g-thumbs">' + thumbs + "</div>" : "") +
+        "</div>" + gNote +
+        "</div>" +
+        '<div class="d-info">' + banner +
+        '<div class="d-title">' + esc(g.title) + "</div>" +
+        '<div class="d-price-row"><span class="price">' + money(g.priceText) + "</span>" +
+        statusTag(g.status, g.statusLabel) + "</div>" +
+        /* 桌面上操作按钮就在价格下面（买之前先看到价，再看得到「立即购买」）；
+           手机上它仍然是贴底那条 bar */
+        '<div class="d-actions"></div>' +
+        '<div class="d-desc">' + esc(d.description || "（卖家没写描述）") + "</div>" +
+        '<div class="sect">分类参数</div><div class="card" style="padding:4px 14px"><div class="kv">' + kv + "</div></div>" +
+        '<div class="d-stats">' + g.views + " 浏览 · " + g.asks + " 人想要 · 发布于 " + esc((d.createdAt || "").slice(5, 10)) + "</div>" +
+        '<div class="seller card" data-nav="#/seller/' + esc(s.id) + '">' +
+        avatarHtml(s.nickname, s.id) +
+        '<div class="who"><b>' + esc(s.nickname) + '</b><div class="sub">' + repBadge(s) + "</div>" +
+        '<div class="sub">' + esc(s.campus) + " · " + esc(s.verify || "") + "</div></div>" +
+        '<span class="arrow">›</span></div>' +
+        '<div class="hint" style="margin-top:12px">' + esc(d.escrowText || "") + "</div>" +
+        "</div></div>",
+        { title: "商品详情", noTab: true, search: false, crumb: crumbBarHtml(g.cat, g.catName, g.title) });
+
+      var bar = document.createElement("div");
+      bar.className = "actionbar";
+      bar.innerHTML = actions;
+      var host = document.querySelector(".d-actions");
+      (host || app).appendChild(bar);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e, "retry-detail"), { title: "商品详情", noTab: true, search: false });
+      app.dataset.retryId = id;
+    });
+  }
+
+  /* ============================================================
+   * 八、模拟收银台（P19）
+   *   先确认面交信息 → 生成订单（待付款）→ 选通道 → 支付（可失败，失败给请求号可重试）
+   * ============================================================ */
+  function openPay(goods, order) {
+    var mask = el('<div class="modal-mask"></div>');
+    var method = "campus";
+    var chosen = null;
+
+    function body() {
+      if (!order) {
+        return "<h3>确认面交信息</h3>" +
+          '<div class="m-sub">下单即锁定这件商品（Q06：一件商品同时只有一笔有效订单）</div>' +
+          '<div class="field" data-f="meet"><label>面交地点与时间</label>' +
+          '<input id="pay-meet" maxlength="40" value="图书馆一楼大厅 · 19:00"><div class="emsg"></div></div>' +
+          '<button class="btn fill" style="width:100%" data-go="create">生成订单并去支付</button>' +
+          '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">取消</button></div>';
+      }
+      return "<h3>模拟收银台</h3>" +
+        '<div class="m-sub">金额 <b class="price" style="font-size:18px">' + money(order.amountText) +
+        "</b>（模拟 · 不发生真实扣款，BR14）</div>" +
+        ["校园卡模拟通道", "微信（模拟）", "支付宝（模拟）"].map(function (p, i) {
+          var v = ["campus", "wechat", "alipay"][i];
+          return '<div class="pay-opt' + (method === v ? " on" : "") + '" data-pay="' + v + '"><span class="radio"></span>' + p + "</div>";
+        }).join("") +
+        '<button class="btn fill" style="width:100%;margin-top:8px" data-go="pay">确认支付</button>' +
+        '<div style="text-align:center;margin-top:12px"><a href="javascript:;" data-go="pay-fail">模拟支付失败（演示用，Q09）</a></div>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>';
+    }
+    function render(html) { mask.innerHTML = '<div class="modal">' + html + "</div>"; }
+
+    function paying(text) {
+      render('<div class="pay-result"><div class="big">⏳</div><div class="t">' + text + "</div>" +
+        '<div class="s">正在请求模拟通道，请稍候</div></div>');
+    }
+    function ok(r) {
+      render('<div class="pay-result"><div class="big">✅</div><div class="t">模拟支付成功</div>' +
+        '<div class="s">' + esc(r.requestNo || order.id) + " · " + money(order.amountText) +
+        " 已托管（模拟）<br>面交双方确认后才会划转给卖家（BR09/BR15）</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="close">查看订单</button>');
+    }
+    function bad(r) {
+      // 失败是有回执的失败：请求号 + 原因 + 出路，而不是一句「操作失败」（Q09）
+      render('<div class="pay-result"><div class="big">⚠️</div><div class="t">模拟支付失败</div>' +
+        '<div class="s">订单没有创建失败，资金未变动，可以直接重试</div></div>' +
+        '<div class="err-detail">错误码 402 PAY_FAILED ｜ 请求号 ' + esc(r.requestNo || "—") + "<br>" +
+        esc(r.failReason || "支付通道返回失败") + "<br>" + esc(r.hint || "") + "</div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="pay">重试</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>');
+    }
+    function netFail(msg) {
+      render('<div class="pay-result"><div class="big">⚠️</div><div class="t">支付没有完成</div>' +
+        '<div class="s">' + esc(msg) + "</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="pay">重试</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>');
+    }
+
+    function createOrder() {
+      var meet = (document.getElementById("pay-meet").value || "").trim();
+      if (!meet) { toast("请填面交地点与时间"); return; }
+      paying("正在生成订单…");
+      api.orders.create(goods.id, meet).then(function (o) {
+        order = o;
+        render(body());
+      }).catch(function (e) {
+        // 409 = 已有在途订单 / 商品状态不允许；把后端那句话原样说清楚
+        render('<div class="pay-result"><div class="big">⚠️</div><div class="t">无法下单</div>' +
+          '<div class="s">' + esc(e.message) + "</div></div>" +
+          '<div style="text-align:center;margin-top:16px"><button class="tb-btn" data-x="close">知道了</button></div>');
+      });
+    }
+
+    function doPay(forceFail) {
+      paying("支付中…");
+      api.orders.pay(order.id, forceFail ? "mock_fail" : method).then(function (r) {
+        ok(r);
+        refreshBadges();
+      }).catch(function (e) {
+        if (e.isPayFail && e.data) bad(e.data);
+        else netFail(e.message);
+      });
+    }
+
+    render(body());
+    document.body.appendChild(mask);
+
+    mask.addEventListener("click", function (ev) {
+      var opt = ev.target.closest("[data-pay]");
+      if (opt) { method = opt.getAttribute("data-pay"); render(body()); return; }
+      var go = ev.target.closest("[data-go]");
+      if (go) {
+        var a = go.getAttribute("data-go");
+        if (a === "create") createOrder();
+        else if (a === "pay") doPay(false);
+        else if (a === "pay-fail") doPay(true);
+        else if (a === "close") { mask.remove(); nav("#/order/" + order.id); }
+        return;
+      }
+      if (ev.target.closest("[data-x]")) {
+        mask.remove();
+        refreshBadges();
+        route();
+      }
+    });
+  }
+
+  /* ============================================================
+   * 九、发布（P08）——「我要卖」与「我要求购」两种模式
+   *   分类专属字段全部由 /api/meta/categories 驱动，前端不写死任何字段名，
+   *   所以「字段随分类联动」是真的联动，不是两套写死的表单切换。
+   * ============================================================ */
+  function curCat() {
+    return S.categories.filter(function (c) { return c.id === ui.pubCat; })[0] || S.categories[0];
+  }
+
+  /* 发布页页头：返回并进标题行。原来是「‹ 返回 ＋ 首页 / 发布闲置」单占一条，
+     挂在内容左上角，既和下面的 h1 重复，又比内容栏靠左，看着像贴错位置的标签。 */
+  function pubHeadHtml(title, sub, backHref, narrow) {
+    /* 箭头用描边 SVG 而不是文字「←」：文字箭头在 900 字重下依旧细，和黑描边的方钮不搭 */
+    return '<div class="pub-head' + (narrow ? " narrow" : "") + '">' +
+      '<button class="pub-back" data-nav="' + esc(backHref) + '" aria-label="返回上一页">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H6m5-6-6 6 6 6" ' +
+        'fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+      "</button>" +
+      '<div class="pub-ht"><h1>' + esc(title) + "</h1>" +
+        "<p>" + esc(sub) + "</p></div>" +
+      (narrow ? "" : '<span class="ph-note">填一半也不会丢</span>') +
+    "</div>";
+  }
+
+  /* 发布页草稿：切分类、换标签、切模式都会整页重绘，
+     输入必须先落到 ui.pubDraft，否则「填了一半换个标签」就白填了。 */
+  function ensureDraft(edit) {
+    if (ui.pubDraft) return ui.pubDraft;
+    var d = { title: "", price: "", pmin: "", pmax: "", desc: "", fields: {} };
+    if (edit) {
+      d.title = edit.card.title || "";
+      d.price = edit.card.price == null ? "" : String(Number(edit.card.price));
+      d.desc = edit.description || "";
+      (edit.spec || []).forEach(function (sp) { d.fields[sp.key] = sp.value; });
+    } else {
+      ui.pubImages = [null, null, null];   // 新发布：图和字一起从空白开始
+    }
+    ui.pubDraft = d;
+    return d;
+  }
+
+  /* 右侧「发布后长这样」：标题 / 价格 / 封面随输入即时变化，纯本地渲染，不提交任何东西 */
+  function paintPreview() {
+    var titleEl = document.querySelector('[data-pv="title"]');
+    if (!titleEl) return;                  // 不在发布页（或窄屏把侧栏藏了）
+    var d = ui.pubDraft || {};
+    var isSell = ui.pubMode === "sell";
+
+    var t = (d.title || "").trim();
+    titleEl.textContent = t || (isSell ? "标题会显示在这里" : "求购标题会显示在这里");
+
+    var priceEl = document.querySelector('[data-pv="price"]');
+    if (priceEl) {
+      if (isSell) {
+        var p = Number(d.price);
+        priceEl.textContent = (d.price !== "" && d.price != null && isFinite(p)) ? "¥" + p : "¥ —";
+      } else {
+        var lo = d.pmin !== "" && d.pmin != null ? "¥" + Number(d.pmin) : "";
+        var hi = d.pmax !== "" && d.pmax != null ? "¥" + Number(d.pmax) : "";
+        priceEl.textContent = (lo || hi) ? ((lo || "¥?") + " — " + (hi || "¥?")) : "价位待定";
+      }
+    }
+
+    var tagEl = document.querySelector('[data-pv="tag"]');
+    if (tagEl) tagEl.textContent = isSell ? (ui.pubTag || "未分类") : "求购";
+
+    var imgEl = document.querySelector('[data-pv="img"]');
+    if (imgEl) {
+      var url = (ui.pubImages || [])[0];
+      if (url) {
+        imgEl.innerHTML = '<img src="' + esc(url) + '" alt="">';
+        imgEl.classList.add("has");
+      } else {
+        imgEl.innerHTML = "<span>还没选图</span>";
+        imgEl.classList.remove("has");
+      }
+    }
+  }
+
+  function viewPublish() {
+    if (!S.me) { nav("#/publish"); return; }
+
+    /* 编辑模式（P9）：先把详情取回来，再按发布页同一套表单预填，
+       避免「编辑」另写一套表单导致两处校验口径分叉 */
+    if (ui.editId && !ui.editData) {
+      var editId = ui.editId;
+      shell(blockLoading("正在加载商品…"), { title: "编辑商品", noTab: true, search: false });
+      api.goods.detail(editId).then(function (d) {
+        if (ui.editId !== editId) return;
+        ui.editData = d;
+        ui.pubDraft = null;                  // 编辑是一次新的填写：草稿从这件商品重新起
+        ui.pubMode = "sell";
+        ui.pubCat = d.card.cat;
+        ui.pubTag = d.card.tag;
+        ui.pubImages = (d.card.images || []).slice(0, 3);
+        while (ui.pubImages.length < 3) ui.pubImages.push(null);
+        viewPublish();
+      }).catch(function (e) {
+        shell(blockError(e), { title: "编辑商品", noTab: true, search: false });
+      });
+      return;
+    }
+
+    if (!curCat()) {
+      shell(blockLoading("正在加载分类…"), { title: "发布", noTab: true, search: false });
+      loadMeta().then(function () { viewPublish(); });
+      return;
+    }
+
+    var c = curCat();
+    if (c.tags.indexOf(ui.pubTag) < 0) ui.pubTag = c.tags[0] || "";
+
+    /* 未认证先把门槛说在前面（服务端也会拦，这里只是不让用户白填一遍） */
+    if (S.me.verify !== "verified") {
+      shell(
+        '<div class="pub">' +
+          pubHeadHtml("发布前先认证", "过认证只要一个学号；认证失败也不影响继续浏览。", "#/home", true) +
+          '<div class="pub-gate">' +
+            '<span class="pg-ic">!</span>' +
+            "<div><h2>先过学生认证再发布</h2>" +
+            "<p>未认证不能发布商品与私聊（BR01）。只需学号，认证失败也不影响继续浏览。</p></div>" +
+          "</div>" +
+          '<div class="form-wrap">' +
+            '<div class="field"><label for="vf-no">学号（8—12 位数字）</label>' +
+            '<input id="vf-no" inputmode="numeric" placeholder="例 20231234"><div class="emsg"></div></div>' +
+            '<div class="field"><label for="vf-grade">年级（选填）</label><input id="vf-grade" placeholder="例 2023 级"></div>' +
+            '<div class="field"><label for="vf-major">专业（选填）</label><input id="vf-major" placeholder="例 计算机科学与技术"></div>' +
+            '<button class="btn fill" style="width:100%" data-act="do-verify">提交学生认证</button></div>' +
+        "</div>",
+        { title: "发布", noTab: true, search: false, crumb: false });
+      return;
+    }
+
+    var isSell = ui.pubMode === "sell";
+    var edit = ui.editData;
+    var draft = ensureDraft(edit);
+
+    /* 卖：01 图 → 02 基本信息 → 03 价格 → 04 补充；求购省掉图，编号整体前移 */
+    var stepPhoto = "01";
+    var stepBasic = isSell ? "02" : "01";
+    var stepPrice = isSell ? "03" : "02";
+    var stepDesc = isSell ? "04" : "03";
+
+    /* 分段编号：页面内的层级索引（01/02/03…），不是业务规则编号。
+       编号显式传进来，不靠计数器——下面几块的拼装顺序和显示顺序并不一致 */
+    function secHead(no, title, sub) {
+      return '<div class="pub-h"><span class="pub-n">' + no + "</span>" +
+        "<h2>" + title + "</h2>" +
+        (sub ? '<span class="pub-hs">' + sub + "</span>" : "") + "</div>";
+    }
+
+    var tags = c.tags.map(function (t) {
+      return '<button class="chip' + (ui.pubTag === t ? " on" : "") + '" data-tag="' + esc(t) + '">' + esc(t) + "</button>";
+    }).join("");
+
+    var catField = isSell
+      ? '<div class="field"><label for="f-cat">分类</label>' +
+        (edit
+          ? '<div class="ro-box"><b>' + esc(c.name) + '</b>' +
+            '<span class="hint" style="display:inline;margin-left:8px">分类不可改；要换分类请下架重发</span></div>'
+          : '<select id="f-cat">' +
+            S.categories.map(function (x) {
+              return '<option value="' + esc(x.id) + '"' + (x.id === ui.pubCat ? " selected" : "") + ">" + esc(x.name) + "</option>";
+            }).join("") + "</select>") +
+        "</div>"
+      : "";
+
+    /* 分类专属字段：字段名 / 选项全部来自 /api/meta/categories，前端不写死 */
+    var fields = c.fields.map(function (f) {
+      var v = draft.fields[f.key] || "";
+      if (f.options && f.options.length) {
+        return '<div class="field"><label>' + esc(f.label) + '</label><select data-k="' + esc(f.key) + '">' +
+          f.options.map(function (o) {
+            return "<option" + (o === v ? " selected" : "") + ">" + esc(o) + "</option>";
+          }).join("") + "</select></div>";
+      }
+      return '<div class="field"><label>' + esc(f.label) + '</label>' +
+        '<input type="text" data-k="' + esc(f.key) + '" value="' + esc(v) + '" placeholder="选填，如实填写"></div>';
+    }).join("");
+
+    var priceBlock = isSell
+      ? '<section class="pub-sec">' + secHead(stepPrice, "定个价", "写 0 就是送") +
+        '<div class="field" data-f="price"><label for="f-price">价格</label>' +
+          '<div class="pub-price"><span class="cur">¥</span>' +
+            '<input id="f-price" type="number" min="0" step="1" inputmode="decimal" value="' + esc(draft.price) + '" placeholder="0">' +
+            '<span class="unit">元</span></div>' +
+          '<div class="emsg"></div>' +
+          '<div class="hint">0 元表示免费赠送；成交后当面收款，平台不经手资金（Q01）。</div>' +
+        "</div></section>"
+      : '<section class="pub-sec">' + secHead(stepPrice, "期望价位", "可只填一边") +
+        '<div class="field" data-f="price"><label>多少钱能接受</label>' +
+          '<div class="pub-range">' +
+            '<input id="f-pmin" type="number" min="0" inputmode="decimal" value="' + esc(draft.pmin) + '" placeholder="最低">' +
+            '<span class="dash">—</span>' +
+            '<input id="f-pmax" type="number" min="0" inputmode="decimal" value="' + esc(draft.pmax) + '" placeholder="最高">' +
+          "</div>" +
+          '<div class="emsg"></div>' +
+          '<div class="hint">求购不会自动匹配（Q05）：有货的同学看到后会来聊天里出价。</div>' +
+        "</div></section>";
+
+    var photoBlock = isSell
+      ? '<section class="pub-sec">' + secHead(stepPhoto, "拍张实拍图", "第一张当封面") +
+        '<div class="field">' +
+          '<div class="photos pub-photos">' + pubSlotsHtml() + "</div>" +
+          '<input type="file" id="pub-file" accept="image/jpeg,image/png,image/webp" hidden>' +
+          '<div class="hint">支持 JPG / PNG / WebP，单张 ≤5MB。不传也能发，但会进「待补图」，72 小时内必须补（BR07）。</div>' +
+        "</div></section>"
+      : "";
+
+    var basicBlock =
+      '<section class="pub-sec">' + secHead(stepBasic, isSell ? "这是什么" : "求购什么",
+        isSell ? "分类决定下面的专属字段" : "一句话说清要什么") +
+        catField +
+        (isSell
+          ? '<div class="field"><label>标签（选一个）</label><div class="subbar pub-tags" style="margin:0">' + tags + "</div></div>"
+          : "") +
+        '<div class="field" data-f="title"><label for="f-title">标题</label>' +
+          '<input id="f-title" maxlength="40" value="' + esc(draft.title) + '" placeholder="' +
+            (isSell ? "例：iPad 第 9 代 64G 深空灰（4—40 字）" : "例：求一本《数据结构》严蔚敏版（4—40 字）") +
+          '"><div class="emsg"></div></div>' +
+      "</section>";
+
+    var descBlock =
+      '<section class="pub-sec">' + secHead(stepDesc, "补充说明",
+        isSell ? "成色、瑕疵、面交地点" : "补充你想说清的") +
+        (isSell ? '<div class="pub-2col">' + fields + "</div>" : "") +
+        '<div class="field" data-f="desc"><label for="f-desc">描述</label>' +
+          '<textarea id="f-desc" maxlength="200" placeholder="' +
+            (isSell ? "成色、瑕疵、面交地点……（5—200 字）" : "要哪个版本、什么时候要、能接受什么成色……（5—200 字）") + '">' +
+          esc(draft.desc) + '</textarea><div class="emsg"></div></div>' +
+      "</section>";
+
+    var mainBlocks = isSell
+      ? photoBlock + basicBlock + priceBlock + descBlock
+      : basicBlock + priceBlock + descBlock;
+
+    var submitBlock =
+      '<div class="pub-submit">' +
+        '<button class="btn fill pub-go" data-act="pub-submit">' +
+        (edit ? "保存修改" : (isSell ? "发布商品" : "发布求购")) + "</button>" +
+        '<p class="pub-fine">提交即代表同意《校园交易公约》：仅校内面交（BR04）</p>' +
+      "</div>";
+
+    var cover = (ui.pubImages || [])[0];
+    var aside =
+      '<aside class="pub-aside">' +
+        '<div class="pub-pv">' +
+          '<div class="pv-cap"><b>发布后长这样</b><span>列表里的一张卡</span></div>' +
+          '<div class="pv-card">' +
+            (isSell
+              ? '<div class="pv-img' + (cover ? " has" : "") + '" data-pv="img">' +
+                (cover ? '<img src="' + esc(cover) + '" alt="">' : "<span>还没选图</span>") + "</div>"
+              : "") +
+            '<div class="pv-body">' +
+              '<span class="pv-tag" data-pv="tag">' + esc(isSell ? (ui.pubTag || "未分类") : "求购") + "</span>" +
+              '<b class="pv-title" data-pv="title">' + esc(draft.title || (isSell ? "标题会显示在这里" : "求购标题会显示在这里")) + "</b>" +
+              '<span class="pv-price" data-pv="price">—</span>' +
+            "</div>" +
+          "</div>" +
+          '<p class="pv-note">只在本机预览，不会提交任何内容。</p>' +
+        "</div>" +
+        '<div class="pub-meet">' +
+          "<b>在哪儿面交</b>" +
+          "<p>东校区图书馆门口、一食堂后门，都是人多的地方。</p>" +
+          '<button class="btn ghost sm" data-act="show-meetmap">看面交点地图</button>' +
+        "</div>" +
+        '<div class="pub-tips">' +
+          "<b>发布前看一眼</b>" +
+          "<ul>" +
+            (isSell
+              ? "<li><i>1</i>实拍、光线正常，成交快得多</li>" +
+                "<li><i>2</i>不传图会进「待补图」，72 小时内必须补</li>" +
+                "<li><i>3</i>只做校内面交，别留校外地址（BR04）</li>"
+              : "<li><i>1</i>写清书名、版本、第几版，别人才知道你说的是哪一本</li>" +
+                "<li><i>2</i>价位写区间比写死一个数更容易被响应</li>" +
+                "<li><i>3</i>只做校内面交，别留校外地址（BR04）</li>") +
+          "</ul>" +
+        "</div>" +
+      "</aside>";
+
+    shell(
+      '<div class="pub">' +
+        pubHeadHtml(
+            edit ? "编辑商品" : (isSell ? "发布闲置" : "发布求购"),
+            edit ? "改完点保存。分类不可改，要换分类请下架重发。"
+                 : (isSell ? "四段填完就能挂上去：先图后价，别人才看得懂。"
+                           : "说清要什么、能出多少钱，有货的同学会来聊。"),
+            edit ? "#/me" : parentOf("#/publish"), false) +
+        (edit ? "" :
+          '<div class="pub-modes">' +
+            '<button class="pub-mode' + (isSell ? " on" : "") + '" data-mode="sell">' +
+              '<span class="pm-no">卖</span>' +
+              '<span class="pm-t"><b>我要卖</b><i>把闲置挂上去</i></span></button>' +
+            '<button class="pub-mode' + (isSell ? "" : " on") + '" data-mode="want">' +
+              '<span class="pm-no">求</span>' +
+              '<span class="pm-t"><b>我要求购</b><i>缺什么发个帖</i></span></button>' +
+          "</div>") +
+        '<div class="pub-grid">' +
+          '<div class="pub-main">' + mainBlocks + submitBlock + "</div>" +
+          aside +
+        "</div>" +
+      "</div>",
+      { title: edit ? "编辑商品" : "发布", noTab: true, search: false, crumb: false });
+
+    paintPreview();
+  }
+
+  /** 发布页三个图槽：有图显预览＋可移除，没图是加号槽。只重画槽位，不动表单其它输入 */
+  function pubSlotsHtml() {
+    return [0, 1, 2].map(function (i) {
+      return pubSlotHtml(i);
+    }).join("");
+  }
+  function pubSlotHtml(i) {
+    var url = ui.pubImages[i] || "";
+    if (url) {
+      return '<div class="pslot has-img" data-slot="' + i + '">' +
+        '<img src="' + esc(url) + '" alt="已选商品图">' +
+        '<button class="ps-del" data-pub-del="' + i + '" aria-label="移除这张图">×</button></div>';
+    }
+    return '<div class="pslot' + (ui.pubUploading === i ? " uploading" : "") + '" data-slot="' + i + '">' +
+      '<button class="ps-add" data-pub-pick="' + i + '" aria-label="选择图片"' +
+      (ui.pubUploading === i ? " disabled" : "") + ">" + ICONS.plus +
+      '<span>' + (ui.pubUploading === i ? "上传中…" : "实拍图") + "</span></button></div>";
+  }
+  function paintPubSlot(i) {
+    paintPreview();                       // 封面变了，右侧预览跟着换
+    var slot = document.querySelector('[data-slot="' + i + '"]');
+    if (slot) {
+      slot.outerHTML = pubSlotHtml(i);
+      return;
+    }
+    // 兜底：找不到槽位（理论上不该发生）就整组重画
+    var wrap = document.querySelector(".photos");
+    if (wrap) wrap.innerHTML = pubSlotsHtml();
+  }
+
+  function pickPubImage(i) {
+    ui.pubPick = i;
+    var inp = document.getElementById("pub-file");
+    if (!inp) return;
+    inp.value = "";
+    inp.click();
+  }
+
+  /** 个人中心「补图」：选一张 → 上传 → 追加到该商品（BR07 的另一半） */
+  function addPhoto(goodsId) {
+    ui.addPhotoFor = goodsId;
+    var inp = document.getElementById("pub-file") || createHiddenFileInput();
+    inp.value = "";
+    inp.click();
+  }
+  function createHiddenFileInput() {
+    var d = document.createElement("input");
+    d.type = "file";
+    d.id = "pub-file";
+    d.accept = "image/jpeg,image/png,image/webp";
+    d.hidden = true;
+    document.body.appendChild(d);
+    return d;
+  }
+
+  function submitPublish() {
+    var titleBox = document.querySelector('[data-f="title"]');
+    var priceBox = document.querySelector('[data-f="price"]');
+    var descBox = document.querySelector('[data-f="desc"]');
+    [titleBox, priceBox, descBox].forEach(function (b) {
+      if (b) { b.classList.remove("err"); var m = b.querySelector(".emsg"); if (m) m.textContent = ""; }
+    });
+
+    var title = (document.getElementById("f-title").value || "").trim();
+    var desc = (document.getElementById("f-desc").value || "").trim();
+    var bad = false;
+
+    function mark(box, msg) {
+      bad = true;
+      box.classList.add("err");
+      var m = box.querySelector(".emsg");
+      if (m) m.textContent = msg;
+    }
+
+    if (title.length < 4 || title.length > 40) {
+      mark(titleBox, title.length ? "标题需要 4—40 个字（当前 " + title.length + " 个），请补全关键信息" : "标题不能为空");
+    }
+    if (desc.length < 5 || desc.length > 200) {
+      mark(descBox, desc.length ? "描述需要 5—200 个字（当前 " + desc.length + " 个）" : "请写一句商品描述");
+    }
+
+    if (ui.pubMode === "sell") {
+      var raw = document.getElementById("f-price").value;
+      var p = Number(raw);
+      if (raw === "" || !isFinite(p) || p < 0) {
+        mark(priceBox, "价格不能是负数（0 元表示免费赠送）");
+      }
+    } else {
+      var a = document.getElementById("f-pmin").value, b = document.getElementById("f-pmax").value;
+      var lo = a === "" ? null : Number(a), hi = b === "" ? null : Number(b);
+      if (lo !== null && hi !== null && lo > hi) mark(priceBox, "期望区间不成立：最低价不能高于最高价");
+      else if (lo !== null && lo < 0) mark(priceBox, "期望价不能是负数");
+      else if (hi !== null && hi < 0) mark(priceBox, "期望价不能是负数");
+    }
+
+    if (bad) {
+      toast("请按红字提示修改（输入已保留）");
+      var first = document.querySelector(".field.err");
+      if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+
+    if (ui.pubMode === "sell") {
+      var fields = {};
+      Array.prototype.forEach.call(document.querySelectorAll("[data-k]"), function (n) {
+        fields[n.getAttribute("data-k")] = n.value;
+      });
+      var payload = {
+        title: title, tag: ui.pubTag,
+        price: Number(document.getElementById("f-price").value),
+        description: desc,
+        images: (ui.pubImages || []).filter(Boolean),
+        fields: fields
+      };
+      // 编辑不带 cat：分类不可改，后端也不接受这个字段
+      var save = ui.editId
+        ? api.goods.update(ui.editId, payload)
+        : api.goods.publish(Object.assign({ cat: ui.pubCat, cover: null }, payload));
+
+      save.then(function (d) {
+        if (ui.editId) {
+          var editedId = ui.editId;
+          ui.editId = null; ui.editData = null; ui.pubImages = []; ui.pubDraft = null;
+          toast("已保存修改");
+          ui.from = "#/me/publish";             // 从我的发布进来编辑的：新详情页的父级仍是我的发布
+          replaceHash("#/goods/" + editedId);   // 表单已完成：返回不该再退回编辑页
+          return;
+        }
+        toast("发布成功：" + d.card.title + (d.card.status === "needPhoto" ? "（待补图，72 小时内补）" : "，已进入首页商品流"));
+        ui.pubImages = [null, null, null];
+        ui.pubDraft = null;                  // 发布完成，下一件从空白开始
+        S.cateCounts = null;                 // 分类页的「在卖几件」得重算
+        ui.from = "#/home";
+        replaceHash("#/goods/" + d.card.id);
+      }).catch(function (e) {
+        // 服务端校验失败时 data 是 {字段: 提示}，点名到字段（与前端校验同一套话术）
+        if (e.status === 400 && e.data && typeof e.data === "object") {
+          if (e.data.title) mark(titleBox, e.data.title);
+          if (e.data.description) mark(descBox, e.data.description);
+          toast(e.message);
+        } else fail(e, ui.editId ? "保存失败" : "发布失败");
+      });
+    } else {
+      var pmin = document.getElementById("f-pmin").value;
+      var pmax = document.getElementById("f-pmax").value;
+      api.publishWant({
+        title: title,
+        rangeMin: pmin === "" ? null : Number(pmin),
+        rangeMax: pmax === "" ? null : Number(pmax)
+      }).then(function (w) {
+        toast("求购已发布到求购广场：" + w.title);
+        ui.pubDraft = null;
+        replaceHash("#/wants");
+      }).catch(function (e) {
+        if (e.status === 400 && e.data && e.data.title) mark(titleBox, e.data.title);
+        else fail(e, "发布求购失败");
+      });
+    }
+  }
+
+  function doVerify() {
+    var no = (document.getElementById("vf-no").value || "").trim();
+    if (!/^\d{8,12}$/.test(no)) { fieldError("vf-no", "学号应为 8—12 位数字"); return; }
+    api.auth.verify({
+      studentNo: no,
+      grade: (document.getElementById("vf-grade").value || "").trim(),
+      major: (document.getElementById("vf-major").value || "").trim()
+    }).then(function (me) {
+      S.me = me;
+      if (S.meView) S.meView.user = me;
+      toast("认证通过，现在可以发布与私聊了");
+      viewPublish();
+    }).catch(function (e) { fail(e, "认证失败"); });
+  }
+
+  /* ============================================================
+   * 十、消息（P10）与私聊（P11）
+   *
+   * 上一版把「会话列表」和「对话」塞进了同一个页面，那不像任何一个真实的 IM：
+   * 会话列表属于 P10 消息页，聊天页只该是一对一的对话。这一版拆开了：
+   *   #/messages → 会话列表（点击进 #/chat/{convId}）
+   *   #/chat/{id} → 只有这一场对话
+   *
+   * 聊天页的结构参考抖音私信：页内顶栏（返回＋对方头像＋昵称/在线＋主页入口）、
+   * 商品上下文条、按 5 分钟分组的时间线、对方消息带头像而自己不重复头像、
+   * 底部圆角输入条。配色与字体仍走方案 C（纸色＋砖红＋衬线标题），不另起一套。
+   *
+   * 口径不变：议价 3 轮上限（BR13）、议价不自动成交（Q06）、BR04 校内面交、
+   * 未认证对方给风险提示 —— 这些是业务规则，不因换布局而改。
+   * ============================================================ */
+  var chatCache = { list: [], page: null };
+  var EMOJIS = ["🙂", "😄", "😅", "👍", "🙏", "🎉", "😭", "🤔", "❤️", "👌"];
+
+  /* ---------- P10 消息页：会话列表 ---------- */
+  function convRowHtml(x, active) {
+    var topic = x.goodsId ? (x.goodsTitle || "商品已删除") : (x.wantTitle || "求购话题");
+    var last = x.lastText ? String(x.lastText) : "";
+    if (x.lastType === "bargain") last = "【议价】" + last;
+    return '<div class="conv' + (active ? " on" : "") + '" data-nav="#/chat/' + esc(x.id) + '">' +
+      avatarHtml(x.peerName, x.peerId) +
+      '<div class="conv-main">' +
+        '<div class="conv-line"><span class="conv-name">' + esc(x.peerName) +
+          (x.peerOnline ? ' <span class="tag ok">在线</span>' : "") + "</span>" +
+          '<span class="conv-time">' + esc(x.lastAtText || "") + "</span></div>" +
+        '<div class="conv-prev"><p>' + esc(last || "（还没有消息，去打个招呼）") + "</p>" +
+          (x.unread ? '<span class="bdg">' + x.unread + "</span>" : "") + "</div>" +
+        (x.goodsId || x.wantTitle
+          ? '<div class="conv-good">' + (x.goodsId ? ICONS.chat : "🧾") +
+            "<b>" + esc(topic) + "</b>" +
+            (x.goodsPrice != null ? '<span class="gp">' + money2(x.goodsPrice) + "</span>" : "") + "</div>"
+          : "") +
+      "</div></div>";
+  }
+
+  /* 消息页顶部的系统通知入口：通知不再只做「未读合并卡」，历史都在 #/notices */
+  function noticeEntryHtml() {
+    var n = (S.meView && S.meView.unreadNotices) || 0;
+    return '<div class="notice-entry" data-nav="#/notices">' +
+      '<span class="ne-ico">🔔</span>' +
+      '<div class="ne-txt"><b>系统通知</b><span>' +
+      (n ? n + " 条未读" : "认证结果、订单动态、举报处置") + "</span></div>" +
+      '<span class="ne-go">›</span></div>';
+  }
+
+  function viewMessages() {
+    if (!S.me) { nav("#/messages"); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在加载会话…"), { title: "消息", search: false });
+
+    api.conversations.list().then(function (list) {
+      if (token !== renderToken) return;
+      chatCache.list = list || [];
+      if (!chatCache.list.length) {
+        shell(noticeEntryHtml() + blockEmpty("💬", "还没有任何消息",
+          "在商品详情点「聊一聊」就会开一个会话；这里不会自动冒出人来找你"),
+          { title: "消息", search: false });
+        return;
+      }
+      var unread = chatCache.list.reduce(function (a, c) { return a + (c.unread || 0); }, 0);
+      shell(
+        noticeEntryHtml() +
+        '<div class="sect" style="margin-top:4px">会话' +
+        '<span class="more">' + (unread ? unread + " 条未读" : "全部已读") + "</span></div>" +
+        '<div class="rows">' + chatCache.list.map(function (c) { return convRowHtml(c); }).join("") + "</div>",
+        // 注意：map(convRowHtml) 会把数组下标当 active 传进去，列表里第 2 条起会被误标成「选中」
+        { title: "消息", search: false });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "消息", search: false });
+    });
+  }
+
+  /* 系统通知历史（P10 的通知区）：全部通知，未读高亮，可一键标已读 */
+  function viewNotices() {
+    if (!S.me) { nav("#/notices"); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在加载通知…"),
+      { title: "系统通知", noTab: true, search: false, back: "#/messages" });
+
+    api.me.notices().then(function (list) {
+      if (token !== renderToken) return;
+      var arr = list || [];
+      var unread = arr.filter(function (n) { return !n.read; }).length;
+
+      var head = arr.length
+        ? '<div class="sect" style="margin-top:4px">全部通知' +
+          '<span class="more">' + (unread ? unread + " 条未读" : "全部已读") + "</span></div>" +
+          (unread
+            ? '<div style="text-align:right;margin-bottom:8px">' +
+              '<button class="btn ghost sm" data-act="notices-read">全部标为已读</button></div>'
+            : "")
+        : "";
+
+      var rows = arr.length
+        ? '<div class="rows">' + arr.map(function (n) {
+            /* 通知正文里带订单号/商品号（O02、G08）时给出对应页面，没有号的就只读 */
+            var mm = String(n.text || "").match(/(?:^|[^A-Za-z0-9])([OG]\d{2,})(?![A-Za-z0-9])/);
+            var go = mm ? (mm[1].charAt(0) === "O" ? "#/order/" : "#/goods/") + mm[1] : "";
+            return '<div class="row notice-row' + (n.read ? "" : " unread") + (go ? " linkable" : "") + '"' +
+              (go ? ' data-nav="' + go + '" role="link" tabindex="0"' : "") + '>' +
+              '<div class="body"><div class="t" style="font-weight:' + (n.read ? 400 : 600) + '">' +
+              esc(n.text) + "</div>" +
+              '<div class="meta">' + esc(n.atText || "") + (go ? " · 点开查看" : "") + "</div></div>" +
+              (n.read ? "" : '<span class="n-dot" aria-label="未读"></span>') + "</div>";
+          }).join("") + "</div>"
+        : blockEmpty("🔔", "还没有系统通知", "认证结果、订单动态、举报处置会出现在这里");
+
+      shell(head + rows, { title: "系统通知", noTab: true, search: false, back: "#/messages" });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "系统通知", noTab: true, search: false, back: "#/messages" });
+    });
+  }
+
+  /* ---------- P11 聊天页：一对一对话 ---------- */
+  function viewChat(convId) {
+    if (!S.me) { nav("#/messages"); return; }
+    var token = ++renderToken;
+    if (convId) ui.chatId = convId;
+    shell(blockLoading("正在打开会话…"), { noTab: true, noTop: true, raw: true, search: false });
+
+    var pre = chatCache.list.length ? Promise.resolve(chatCache.list) : api.conversations.list();
+    pre.then(function (list) {
+      if (token !== renderToken) return;
+      if (list) chatCache.list = list || [];
+      var want = convId || ui.chatId;
+      var sel = want ? chatCache.list.filter(function (c) { return c.id === want; })[0] : null;
+      if (!sel && !want) sel = chatCache.list[0];   // 没指定会话（直接进 #/chat）→ 退回第一个
+      if (!sel) {
+        /* 可能从旧链接进来或会话已被删；给一条明确的出路，不要白屏 */
+        shell(blockEmpty("💬", "找不到这个会话", "它可能已经不在你的消息列表里了",
+          '<button class="btn fill sm" data-nav="#/messages">回到消息</button>'),
+          { title: "私聊", noTab: true, search: false, back: "#/messages" });
+        return;
+      }
+      ui.chatId = sel.id;
+      renderChat(sel, null);
+      return loadMessages(sel.id, token);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "私聊", noTab: true, search: false, back: "#/messages" });
+    });
+  }
+
+  /** 时间线的解析：后端给 "2026-10-12T13:52"，统一成毫秒，用于 5 分钟分组 */
+  function parseAt(a) {
+    if (!a) return NaN;
+    var s = String(a).replace(" ", "T");
+    if (s.length === 16) s += ":00";
+    var t = Date.parse(s);
+    return isNaN(t) ? NaN : t;
+  }
+
+  function textMsgHtml(m, head) {
+    var me = m.mine;
+    return '<div class="mrow' + (me ? " me" : "") + '">' +
+      (me ? "" : avatarHtml(head && head.peerName, head && head.peerId, "sm")) +
+      '<div class="mcol"><div class="bubble">' + esc(m.text) + "</div></div></div>";
+  }
+
+  function bargainMsgHtml(m, head, sel) {
+    var me = m.mine;
+    var st = m.state === "pending" ? '<span class="tag warn">等对方处理 · 第 ' + m.round + " 轮</span>"
+      : m.state === "accepted" ? '<span class="tag ok">已成交 · 第 ' + m.round + " 轮</span>"
+      : '<span class="tag neutral">未达成 · 第 ' + m.round + " 轮</span>";
+    /* 议价不自动成交（Q06）：达成合意后仍要回到商品页下单，这里给出那条路 */
+    var acts = (m.state === "pending" && !me && sel.goodsId)
+      ? '<div class="bc-acts"><button class="btn sm fill" data-bargain-order="' + esc(m.id) + '" data-gid="' +
+        esc(sel.goodsId) + '">按 ' + money2(m.price) + " 去下单</button></div>"
+      : "";
+    return '<div class="mrow' + (me ? " me" : "") + '">' +
+      (me ? "" : avatarHtml(head && head.peerName, head && head.peerId, "sm")) +
+      '<div class="mcol" style="max-width:84%"><div class="bargain-card">' +
+        '<div class="bc-head">' + ICONS.chat +
+        esc(me ? S.me.nickname : (head ? head.peerName : "")) + " 发起议价 " + st + "</div>" +
+        '<div class="bc-price price">' + money2(m.price) + "</div>" +
+        '<div class="bc-text">' + esc(m.text) + "</div>" +
+        '<div class="bc-note">议价 3 轮上限（BR13）：达成后按此价下单，不会自动成交（Q06）。</div>' +
+        acts + "</div></div></div>";
+  }
+
+  function chatBodyHtml(messages, head, sel) {
+    if (!messages.length) {
+      return '<div class="empty" style="padding:40px 0 24px"><b>还没有消息</b>' +
+        '<div style="color:var(--text3);font-size:14px">发第一条打个招呼吧</div></div>';
+    }
+    var out = "", prevT = null;
+    messages.forEach(function (m) {
+      var t = parseAt(m.at);
+      var needTime = (prevT === null) || (!isNaN(t) && t - prevT > 5 * 60 * 1000);
+      if (needTime) out += '<div class="chat-time"><span>' + esc(m.atText || "") + "</span></div>";
+      if (!isNaN(t)) prevT = t;
+      out += m.type === "bargain" ? bargainMsgHtml(m, head, sel) : textMsgHtml(m, head);
+    });
+    return out;
+  }
+
+  /** 顶部「关于哪件东西」的常驻上下文条 —— 随时知道在聊什么，也能直接去下单 */
+  function chatCtxHtml(sel) {
+    if (!sel.goodsId) {
+      return sel.wantTitle
+        ? '<div class="chat-ctx"><span class="ctx-ico">🧾</span>' +
+          '<div class="ctx-txt"><b>' + esc(sel.wantTitle) + "</b><span>求购话题 · 不限品类</span></div></div>"
+        : "";
+    }
+    var ico = (sel.goodsCover && PH[sel.goodsCover]) ? PH[sel.goodsCover] : "📦";
+    return '<div class="chat-ctx"><span class="ctx-ico">' + ico + "</span>" +
+      '<div class="ctx-txt"><b>' + esc(sel.goodsTitle || "商品") + "</b>" +
+      "<span>正在聊这件 · 校内面交（BR04）</span></div>" +
+      (sel.goodsPrice != null ? '<span class="ctx-price">' + money2(sel.goodsPrice) + "</span>" : "") +
+      '<button class="btn fill sm" data-nav="#/goods/' + esc(sel.goodsId) + '">看商品</button></div>';
+  }
+
+  function chatDockHtml(sel, used, limit, verified) {
+    var hasGoods = !!sel.goodsId;
+    var risk = verified ? "只在校内公共地点面交，不要先转账（BR04）"
+      : "对方尚未完成学生认证，注意交易风险";
+    return '<div class="chat-dock">' +
+      '<div class="chat-foot">' +
+      (hasGoods
+        ? '<span class="rounds">议价 ' + used + "/" + limit + "</span>" +
+          '<button class="btn ghost sm" data-act="open-bargain"' +
+          (used >= limit ? " disabled" : "") + ">" +
+          (used >= limit ? "已用满 " + limit + " 轮" : "出价议价") + "</button>"
+        : '<span class="rounds">自由话题</span>') +
+      '<span class="hint">' + esc(risk) + "</span></div>" +
+      '<div class="emoji-row" id="emoji-row" hidden>' +
+        EMOJIS.map(function (e) { return '<button data-emoji="' + e + '">' + e + "</button>"; }).join("") +
+      "</div>" +
+      '<div class="chat-toolbar">' +
+        '<button class="tb-ico" data-act="chat-emoji" aria-label="表情">🙂</button>' +
+        '<input id="chat-in" placeholder="说点什么…（Enter 发送）" maxlength="300" ' +
+          'aria-label="输入消息">' +
+        '<button class="send" data-chat-send>发送</button>' +
+      "</div></div>";
+  }
+
+  function renderChat(sel, page) {
+    var head = page ? page.head : sel;
+    var messages = page ? page.messages : [];
+    var verified = page ? page.counterpartVerified : true;
+    var used = page ? page.myBargainUsed : 0;
+    var limit = page ? page.bargainLimit : 3;
+    var name = head ? head.peerName : "";
+    var pid = head ? head.peerId : "";
+
+    /* 桌面双栏：左侧常驻会话列表（<720px 由 CSS 隐藏），右侧对话区。
+       IM 惯例（微信网页版/Telegram Web）：列表常驻，就不存在「怎么返回」的问题。 */
+    var side = '<aside class="chat-side">' +
+      '<div class="cs-head"><b>消息</b><span>' + chatCache.list.length + " 个会话</span></div>" +
+      '<div class="cs-list">' +
+        chatCache.list.map(function (c) { return convRowHtml(c, c.id === sel.id); }).join("") +
+      "</div></aside>";
+
+    shell(
+      '<div class="chat-wrap">' + side +
+      '<div class="chat-main">' +
+        '<div class="chat-top">' +
+          '<button class="back" data-nav="#/messages" aria-label="返回消息列表"><span class="bk-ico">' + ICONS.back + '</span><span class="bk-txt">返回</span></button>' +
+          '<div class="ct-main">' + avatarHtml(name, pid, "sm") +
+            '<div class="ct-name"><b>' + esc(name) + "</b><span>" +
+              (head && head.peerOnline ? "在线" : "离线") +
+              (head && head.peerCampus ? " · " + esc(head.peerCampus) : "") +
+            "</span></div></div>" +
+          (pid ? '<button class="ct-home" data-nav="#/seller/' + esc(pid) + '">主页 ›</button>' : "") +
+        "</div>" +
+        chatCtxHtml(sel) +
+        (!verified
+          ? '<div class="chat-tip"><span>对方还没有完成学生认证，站内信请只用于约见面</span></div>'
+          : "") +
+        '<div class="chat-body" id="chat-body">' + chatBodyHtml(messages, head, sel) + "</div>" +
+        chatDockHtml(sel, used, limit, verified) +
+      "</div></div>",
+      { noTab: true, noTop: true, raw: true, search: false });
+
+    var box = document.getElementById("chat-body");
+    if (box) box.scrollTop = box.scrollHeight;
+    var inp = document.getElementById("chat-in");
+    if (inp) inp.focus();
+    startChatPoll();
+  }
+
+  /* ---------- 聊天轮询（5 秒） ----------
+     为什么用轮询而不是 WebSocket：本项目的部署形态是一个 jar 单机跑，
+     轮询不需要额外协议与服务端连接管理；消息量小，5 秒延迟对「约面交」的场景够用。
+     离开会话页 / 标签页不可见时都不发请求。 */
+  function stopChatPoll() {
+    if (ui.chatTimer) {
+      clearInterval(ui.chatTimer);
+      ui.chatTimer = null;
+    }
+  }
+
+  function startChatPoll() {
+    stopChatPoll();
+    ui.chatTimer = setInterval(function () {
+      if (!ui.chatId || document.hidden) return;
+      if (location.hash.indexOf("#/chat") !== 0) { stopChatPoll(); return; }
+
+      api.conversations.messages(ui.chatId).then(function (page) {
+        if (location.hash.indexOf("#/chat") !== 0 || !ui.chatId) return;
+        var prev = chatCache.page;
+        var prevLast = prev && prev.messages && prev.messages.length
+          ? prev.messages[prev.messages.length - 1].id : null;
+        var nowLast = page.messages && page.messages.length
+          ? page.messages[page.messages.length - 1].id : null;
+        chatCache.page = page;
+        if (prevLast === nowLast) return;   // 没有新消息就不动 DOM（不打断正在输入/翻记录）
+
+        var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0] || {};
+        var box = document.getElementById("chat-body");
+        if (!box) return;
+        var stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        box.innerHTML = chatBodyHtml(page.messages, page.head, sel);
+        if (stick) box.scrollTop = box.scrollHeight;
+        refreshBadges();
+      }).catch(function () {
+        // 轮询失败静默：网络抖一下就弹 toast 会很吵，下一拍再试
+      });
+    }, 5000);
+  }
+
+  /** 会话里的金额（BigDecimal 过来的纯数字）——统一走「整数不带小数、0 显示 0」的口径 */
+  function money2(v) {
+    if (v == null || v === "") return "—";
+    var n = Number(v);
+    if (!isFinite(n)) return esc(v);
+    return Number.isInteger(n)
+      ? '<span class="cur">¥</span>' + n
+      : '<span class="cur">¥</span>' + n.toFixed(2);
+  }
+
+  function loadMessages(convId, token) {
+    return api.conversations.messages(convId).then(function (page) {
+      if (token !== renderToken) return;
+      chatCache.page = page;
+      refreshBadges();
+      renderChat(chatCache.list.filter(function (c) { return c.id === convId; })[0] || {}, page);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "私聊", noTab: true, search: false, back: "#/messages" });
+    });
+  }
+
+  function doSend() {
+    var input = document.getElementById("chat-in");
+    if (!input) return;
+    var txt = (input.value || "").trim();
+    if (!txt) return;
+    var token = renderToken;
+    api.conversations.send(ui.chatId, txt).then(function () {
+      var box = document.getElementById("chat-body");
+      var stick = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 90);
+      input.value = "";
+      return loadMessages(ui.chatId, token).then(function () {
+        var el2 = document.getElementById("chat-in");
+        if (el2) el2.focus();
+        var b2 = document.getElementById("chat-body");
+        /* 只有当用户本来就在底部时才自动滚到底，别把正在翻记录的人拽走 */
+        if (b2 && stick) b2.scrollTop = b2.scrollHeight;
+      });
+    }).catch(function (e) { fail(e, "发送失败"); });
+  }
+
+  function openBargain() {
+    var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0];
+    if (!sel) return;
+    var mask = el('<div class="modal-mask"></div>');
+    function render(msg) {
+      mask.innerHTML = '<div class="modal"><h3>出价议价</h3>' +
+        '<div class="m-sub">围绕「' + esc(sel.goodsTitle || "这件商品") + "」出价" +
+        (sel.goodsPrice != null ? "，挂牌 " + money2(sel.goodsPrice) : "") +
+        "。议价 3 轮上限（BR13），达成后按此价下单，不会自动成交（Q06）。</div>" +
+        '<div class="field" data-f="bp"><label>你的出价（元）</label>' +
+        '<input id="bg-price" type="number" min="0" placeholder="不能高于挂牌价"><div class="emsg"></div></div>' +
+        (msg ? '<div class="err-detail">' + esc(msg) + "</div>" : "") +
+        '<button class="btn fill" style="width:100%" data-bg-go>发出这轮出价</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-bg-x>取消</button></div></div>';
+    }
+    render("");
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      if (ev.target.closest("[data-bg-x]")) { mask.remove(); return; }
+      if (ev.target.closest("[data-bg-go]")) {
+        var raw = document.getElementById("bg-price").value;
+        var p = Number(raw);
+        if (raw === "" || !isFinite(p) || p < 0) {
+          var b = document.querySelector('[data-f="bp"]');
+          b.classList.add("err");
+          b.querySelector(".emsg").textContent = "请填一个不小于 0 的出价";
+          return;
+        }
+        api.conversations.bargain(ui.chatId, p).then(function () {
+          mask.remove();
+          toast("第 " + (chatCache.page ? chatCache.page.myBargainUsed + 1 : 1) + " 轮出价已发出");
+          loadMessages(ui.chatId, renderToken);
+        }).catch(function (e) {
+          // 409 = 轮次用满或状态冲突；400 = 高于挂牌价。原因都原样说清楚
+          render(e.message);
+        });
+      }
+    });
+  }
+
+  /* ============================================================
+   * 十一、个人中心（P14）＋ 四个独立子页
+   *   2026-11-17：这四块原来是个人中心里的四个页签 —— 一页里既放资料又放列表，
+   *   切页签滚动位置跟着乱，「返回」也说不清该退回哪。现在拆成四条独立路由：
+   *     #/me            总览（资料卡 ＋ 四个数字 ＋ 四个入口 ＋ 更多）
+   *     #/me/publish    我的发布（状态筛选 ＋ 上下架/编辑/删除/补图）
+   *     #/me/orders     我的订单（角色 ＋ 五档状态）
+   *     #/me/favs       我的收藏（卡片墙，失效项也保留）
+   *     #/me/credit     信誉明细（分数卡 ＋ 流水 ＋ 评价）
+   * ============================================================ */
+  var ME_PAGES = {
+    publish: { path: "#/me/publish", name: "我的发布" },
+    orders: { path: "#/me/orders", name: "我的订单" },
+    favs: { path: "#/me/favs", name: "我的收藏" },
+    credit: { path: "#/me/credit", name: "信誉明细" }
+  };
+
+  /** /api/me 的聚合结果缓存一次：顶栏头像、角标、四个数字都吃它 */
+  function meData() {
+    return S.meView ? Promise.resolve(S.meView) : api.me.view().then(function (v) {
+      S.meView = v; S.me = v.user; S.badges = { m: v.unreadMessages, n: v.unreadNotices };
+      return v;
+    });
+  }
+
+  function viewMe() {
+    if (!S.me) { nav("#/me"); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在加载个人中心…"), { title: "个人中心", search: false });
+
+    meData().then(function (v) {
+      if (token !== renderToken) return;
+      var u = v.user, st = v.stats || {};
+      var rep = u.reputation == null ? "—" : u.reputation;
+
+      var head =
+        '<div class="me-head">' + avatarHtml(u.nickname, u.id, "lg") +
+        '<div class="who"><b>' + esc(u.nickname) + "</b>" +
+        '<div class="sub">' +
+        (u.verify === "verified"
+          ? '<span class="tag ok">' + esc(u.verifyLabel) + (u.studentNo ? " · 学号 " + esc(u.studentNo) : "") + "</span>"
+          : '<span class="tag warn">' + esc(u.verifyLabel) + "（发布/私聊前需认证）</span>") +
+        "<span>" + esc(u.campus) + "</span></div>" +
+        '<div class="sub">' + repBadge({ reputation: u.reputation, level: u.level }) + "</div></div>" +
+        '<button class="me-set" data-nav="#/settings" aria-label="设置" title="设置">⚙️</button></div>';
+
+      /* 四个数字本身就是入口：点「收藏」直接进收藏页，不用再去下面找 */
+      var stats = '<div class="me-stats">' +
+        '<button class="st" data-nav="#/me/publish"><b>' + (st.onSale || 0) + "</b><span>在售</span></button>" +
+        '<button class="st" data-nav="#/me/orders"><b>' + (st.doneOrders || 0) + "</b><span>完成交易</span></button>" +
+        '<button class="st" data-nav="#/me/favs"><b>' + (st.favorites || 0) + "</b><span>收藏</span></button>" +
+        '<button class="st" data-nav="#/me/credit"><b>' + rep + "</b><span>信誉分</span></button></div>";
+
+      var hub = [
+        ["publish", "📦", (st.onSale || 0) + " 件在售"],
+        ["orders", "🧾", (st.doneOrders || 0) + " 笔已完成"],
+        ["favs", "♡", (st.favorites || 0) + " 件收藏"],
+        ["credit", "★", "信誉分 " + rep]
+      ].map(function (x) {
+        /* 竖版卡：图标与箭头一行，名称与实情在下。横版在宽屏上会空出一大段 */
+        return '<button class="hub-card" data-nav="' + ME_PAGES[x[0]].path + '">' +
+          '<span class="hc-top"><span class="hc-ic">' + x[1] + "</span>" +
+            '<span class="hc-go" aria-hidden="true">→</span></span>' +
+          '<span class="hc-t"><b>' + ME_PAGES[x[0]].name + "</b><i>" + x[2] + "</i></span>" +
+        "</button>";
+      }).join("");
+
+      var menu = '<div class="sect">更多</div><div class="menu">' +
+        '<div class="mi" data-act="verify"><span class="ic">🏫</span>学生认证<span class="sub">' +
+        esc(u.verifyLabel) + (u.joined ? " · " + esc(u.joined) + " 加入" : "") + "</span></div>" +
+        (S.me.id ? '<div class="mi" data-nav="#/seller/' + esc(S.me.id) + '">我的主页（别人看到的我）<span class="sub">›</span></div>' : "") +
+        '<div class="mi" data-nav="#/settings"><span class="ic">⚙️</span>设置<span class="sub">账号 · 通知 · 隐私</span></div>' +
+        '<div class="mi" data-act="stub"><span class="ic">🛡️</span>管理端<span class="sub">与用户端隔离（BR16）· 本版未实现</span></div>' +
+        '<div class="mi" data-act="logout"><span class="ic">🚪</span>退出登录<span class="sub">›</span></div>' +
+        "</div>";
+
+      shell(head + stats + '<div class="sect">我的</div><div class="me-hub">' + hub + "</div>" + menu,
+        { title: "个人中心", search: false });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "个人中心", search: false });
+    });
+  }
+
+  /** 四个子页共用一套壳：先确认身份、拿聚合数据（顶栏与角标要用），再交给各自的 loader 画内容 */
+  function viewMeSub(key) {
+    var p = ME_PAGES[key];
+    if (!S.me) { nav(p.path); return; }
+    var token = ++renderToken;
+    /* 面包屑第一格写「个人中心」而不是「首页」：返回键与它指向同一个地方，读着才不别扭 */
+    var opts = { title: p.name, noTab: true, search: false,
+      crumb: '<button class="cb-back" data-nav="#/me" aria-label="返回个人中心">' +
+          ICONS.back + " 返回</button>" +
+        '<a class="cb-link" data-nav="#/me">个人中心</a>' +
+        '<span class="cb-sep">/</span><span class="cb-cur">' + esc(p.name) + "</span>" };
+
+    shell(blockLoading("正在加载" + p.name + "…"), opts);
+    meData().then(function () {
+      if (token !== renderToken) return;
+      shell('<div id="me-body">' + blockLoading("正在加载…") + "</div>", opts);
+      if (key === "publish") loadMyGoods(token);
+      else if (key === "orders") loadMyOrders(token);
+      else if (key === "favs") loadFavs(token);
+      else loadCredit(api.me.credit(), token);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), opts);
+    });
+  }
+
+  function meBody(html) {
+    var box = document.getElementById("me-body");
+    if (box) box.innerHTML = html;
+  }
+
+  /* 子页顶部的小工具条：左边一句实情（几条、什么口径），右边一个动作 */
+  function msBar(left, right) {
+    return '<div class="ms-bar"><div class="ms-left">' + left + "</div>" +
+      (right || "") + "</div>";
+  }
+
+  /* ---------- 我的发布 ---------- */
+  function loadMyGoods(token) {
+    api.me.goods({ page: 1, size: 50 }).then(function (page) {
+      if (token !== renderToken) return;
+      var items = page.items || [];
+      var counts = {};
+      items.forEach(function (g) { counts[g.status] = (counts[g.status] || 0) + 1; });
+
+      var chips = [["all", "全部"], ["onSale", "在售"], ["needPhoto", "待补图"],
+        ["reserved", "交易中"], ["offShelf", "已下架"]].map(function (f) {
+        var n = f[0] === "all" ? items.length : (counts[f[0]] || 0);
+        if (f[0] !== "all" && !n) return "";      // 没有这类就别占位
+        return '<button class="chip' + (ui.myGoodsFilter === f[0] ? " on" : "") +
+          '" data-mygoods-filter="' + f[0] + '">' + f[1] + (n ? " " + n : "") + "</button>";
+      }).join("");
+
+      var bar = msBar('<div class="wfilter">' + chips + "</div>",
+        '<button class="btn sm fill" data-nav="#/publish">＋ 发布闲置</button>');
+
+      var shown = ui.myGoodsFilter === "all"
+        ? items
+        : items.filter(function (g) { return g.status === ui.myGoodsFilter; });
+
+      if (!items.length) {
+        meBody(bar + blockEmpty("📦", "你还没有发布过商品", "发布后可在这里管理上下架、补图与删除",
+          '<button class="btn fill sm" data-nav="#/publish">去发布</button>'));
+        return;
+      }
+      if (!shown.length) {
+        meBody(bar + blockEmpty("🔎", "这个状态下没有商品", "换个筛选看看",
+          '<button class="btn ghost sm" data-mygoods-filter="all">看全部</button>'));
+        return;
+      }
+
+      /* 我的发布卡：三段式。原来是「图 ｜ 正文（含按钮）｜ 价与状态」，
+         手机上一列只剩 160px，标题顶到价格上、三个按钮溢出卡外（2026-11-17 重排）。 */
+      meBody(bar + '<div class="myg-list">' + shown.map(function (g) {
+        var warn = g.status === "needPhoto"
+          ? '<div class="mg-note danger">待补图：' +
+            (g.photoLeft == null ? "72 小时计时中" : "还剩 " + g.photoLeft + " 小时") + "，超时将自动下架（BR07）</div>"
+          : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : "");
+
+        /* 卖家操作：编辑 / 下架或重新上架 / 删除（有进行中订单时后端会 409，前端不藏按钮，让用户知道为什么不行） */
+        var canDown = g.status === "onSale" || g.status === "needPhoto";
+        var acts = '<div class="mg-acts">' +
+          (g.status === "needPhoto"
+            ? '<button class="btn sm fill" data-addimg="' + esc(g.id) + '">补图</button>' : "") +
+          '<button class="btn sm ghost" data-edit-goods="' + esc(g.id) + '">编辑</button>' +
+          (g.status === "offShelf"
+            ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="onSale">重新上架</button>'
+            : (canDown ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="offShelf">下架</button>' : "")) +
+          '<button class="btn sm ghost danger" data-del-goods="' + esc(g.id) + '">删除</button>' +
+          "</div>";
+
+        return '<article class="myg-card" data-nav="#/goods/' + esc(g.id) + '">' +
+          '<div class="mg-mid">' + imgbox(g.cover, "", g.images) +
+            '<div class="mg-b"><b class="mg-t">' + esc(g.title) + "</b>" +
+              '<span class="mg-meta">' + g.views + " 浏览 · " + g.asks + " 人想要 · " + esc(g.catName) + "</span>" +
+              '<div class="mg-prow"><span class="mg-p">' + money(g.priceText) + "</span>" +
+                '<span class="mg-st">' + statusTag(g.status, g.statusLabel) + "</span></div>" +
+            "</div>" +
+          "</div>" + warn + acts + "</article>";
+      }).join("") + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ---------- 我的发布：编辑 / 上下架 / 删除（P9） ---------- */
+
+  function openEditGoods(id) {
+    ui.editId = id;
+    ui.editData = null;
+    nav("#/edit/" + id);
+  }
+
+  /** 列表里直接上下架，不跳详情页；成功后只重画「我的发布」这一块 */
+  function changeGoodsInline(id, status) {
+    api.goods.changeStatus(id, status).then(function () {
+      toast(status === "offShelf" ? "已下架" : "已重新上架");
+      loadMyGoods(renderToken);
+    }).catch(function (e) { fail(e, "改状态失败"); });
+  }
+
+  function confirmDeleteGoods(id) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>删除这件商品？</h3>' +
+      '<div class="m-sub">删除后它会从我的发布、首页和别人的收藏里消失，<b>不能恢复</b>。' +
+      '如果还有进行中的订单，需要先把订单处理完。</div>' +
+      '<button class="btn fill" style="width:100%" id="dg-ok">确认删除</button>' +
+      '<div style="text-align:center;margin-top:10px">' +
+      '<button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.querySelector("#dg-ok").addEventListener("click", function () {
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = "删除中…";
+      api.goods.remove(id).then(function () {
+        mask.remove();
+        toast("已删除");
+        loadMyGoods(renderToken);
+      }).catch(function (e) {
+        mask.remove();
+        fail(e, "删除失败");
+      });
+    });
+  }
+
+  /* ---------- 举报（用户侧，P21 入口） ---------- */
+  var REPORT_REASONS = [
+    ["fake", "虚假描述 / 货不对板"],
+    ["offsitePay", "诱导私下转账"],
+    ["harassment", "骚扰或辱骂"],
+    ["prohibited", "违禁物品"],
+    ["other", "其他"]
+  ];
+
+  function showReportDialog(targetType, targetId) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    var reason = "fake";
+    var what = targetType === "goods" ? "这件商品" : (targetType === "order" ? "这笔订单" : "这个用户");
+
+    mask.innerHTML = '<div class="modal"><h3>举报' + what + "</h3>" +
+      '<div class="m-sub">举报会留档给管理员核实。恶意举报同样会影响你的信誉。</div>' +
+      '<div class="field"><label>原因</label>' +
+      REPORT_REASONS.map(function (r) {
+        return '<label class="radio-row"><input type="radio" name="rp" value="' + r[0] + '"' +
+          (reason === r[0] ? " checked" : "") + ">" + r[1] + "</label>";
+      }).join("") + "</div>" +
+      '<div class="field" data-f="rp-detail"><label>具体情况（5—300 字）</label>' +
+      '<textarea id="rp-detail" maxlength="300" placeholder="发生了什么？涉及哪件商品、哪笔订单、哪个时间点？"></textarea>' +
+      '<div class="emsg"></div></div>' +
+      '<button class="btn fill" style="width:100%" id="rp-ok">提交举报</button>' +
+      '<div style="text-align:center;margin-top:10px">' +
+      '<button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+
+    mask.addEventListener("change", function (ev) {
+      if (ev.target.name === "rp") reason = ev.target.value;
+    });
+
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("#rp-ok");
+      if (!btn) return;
+      var detail = (document.getElementById("rp-detail").value || "").trim();
+      var box = mask.querySelector('[data-f="rp-detail"]');
+      if (detail.length < 5) {
+        box.classList.add("err");
+        box.querySelector(".emsg").textContent = "请至少写 5 个字说明情况";
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.me.report(targetType, targetId, reason, detail).then(function () {
+        mask.remove();
+        toast("举报已提交，管理员核实后会处理");
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交举报";
+        box.classList.add("err");
+        box.querySelector(".emsg").textContent = e.message || "提交失败，请稍后再试";
+      });
+    });
+  }
+
+  function loadMyOrders(token) {
+    api.orders.list(ui.orderRole).then(function (list) {
+      if (token !== renderToken) return;
+
+      var counts = {};
+      list.forEach(function (o) { counts[o.status] = (counts[o.status] || 0) + 1; });
+      var shown = ui.orderStatus === "all"
+        ? list
+        : list.filter(function (o) { return o.status === ui.orderStatus; });
+
+      var bar0 = msBar("<b>" + list.length + "</b> 笔订单 · " +
+        (ui.orderRole === "all" ? "买到的和卖出的都在这里"
+          : (ui.orderRole === "buyer" ? "只看我买到的" : "只看我卖出的")), "");
+
+      /* 身份用分段控件（三个固定选项），状态用可横滑的标签条：
+         手机上两组 chip 叠着会吃掉半屏，状态还有 6 个，只能换行（2026-11-17）。 */
+      var roleBar = '<div class="of-roles">' +
+        [["all", "全部"], ["buyer", "我买到的"], ["seller", "我卖出的"]].map(function (r) {
+          return '<button class="' + (ui.orderRole === r[0] ? "on" : "") +
+            '" data-order-role="' + r[0] + '">' + r[1] + "</button>";
+        }).join("") + "</div>";
+
+      var stBar = '<div class="of-stats">' +
+        [["all", "全部"], ["pendingPay", "待付款"], ["pendingMeet", "待面交"],
+         ["pendingReceive", "待收货"], ["done", "已完成"], ["canceled", "已取消"]].map(function (s) {
+          var n = s[0] === "all" ? list.length : (counts[s[0]] || 0);
+          return '<button class="chip' + (ui.orderStatus === s[0] ? " on" : "") +
+            '" data-order-status="' + s[0] + '">' + s[1] +
+            (n ? " " + n : "") + "</button>";
+        }).join("") + "</div>";
+      var bar = bar0 + '<div class="ord-filters">' + roleBar + stBar + "</div>";
+
+      if (!list.length) {
+        meBody(bar + blockEmpty("🧾", "还没有订单", "去首页挑一件，或在商品详情点「立即购买」"));
+        return;
+      }
+      if (!shown.length) {
+        meBody(bar + blockEmpty("🔎", "这个状态下没有订单", "换个状态看看，或者点「全部」"));
+        return;
+      }
+
+      /* 订单卡：三段式。原来是「图 ｜ 正文 ｜ 侧栏（价＋状态＋两个按钮）」一行塞四样东西，
+         手机上一列只剩 120px，标题断成四行、按钮挤成两个小方块（2026-11-17 重排）。 */
+      meBody(bar + '<div class="ord-list">' + shown.map(function (o) {
+        var sub = o.status === "pendingMeet"
+          ? esc(o.meetPlace || "—") + " · " + (o.escrowed ? "资金已托管（模拟）" : "未托管") +
+            " · 对方手机 " + esc(o.contactPhone || "—")
+          : o.status === "pendingReceive" ? esc(o.pendingHint || o.meetPlace || "—")
+          : o.status === "canceled" ? esc(o.cancelReason || "已取消")
+          : esc(o.meetPlace || "—");
+        var acts = (o.actionPrimary ? '<button class="btn sm fill" data-order-act="' + esc(o.id) + '" data-what="' +
+            esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
+          (o.actionSecondary ? '<button class="btn sm ghost" data-order-act="' + esc(o.id) + '" data-what="' +
+            esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "");
+        return '<article class="ord-card" data-nav="#/order/' + esc(o.id) + '">' +
+          '<div class="oc-top">' +
+            '<span class="oc-id">' + esc(o.id) + "</span>" +
+            '<span class="oc-role">' + (o.role === "buyer" ? "我买到的" : "我卖出的") + "</span>" +
+            '<span class="oc-date">' + esc(o.createdAt) + "</span>" +
+            '<span class="oc-st">' + statusTag(o.status, o.statusLabel, "order") + "</span>" +
+          "</div>" +
+          '<div class="oc-mid">' + imgbox(o.goodsCover) +
+            '<div class="oc-b"><b class="oc-t">' + esc(o.goodsTitle) + "</b>" +
+            '<span class="oc-meta">对方 ' + esc(o.peerName) + "</span>" +
+            '<span class="oc-note">' + sub + "</span></div>" +
+          "</div>" +
+          '<div class="oc-foot">' +
+            '<div class="oc-p">' + money(o.amountText) + '<i>模拟</i></div>' +
+            '<div class="oc-acts">' + acts + "</div>" +
+          "</div></article>";
+      }).join("") + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ---------- 我的收藏：卡片墙 ----------
+     收藏是「我在看什么」，不是「我买过什么」，所以走商品卡的形状；
+     失效项也留着（灰掉 ＋ 一行说明），不悄悄消失。 */
+  function loadFavs(token) {
+    api.me.favorites().then(function (list) {
+      if (token !== renderToken) return;
+      var deadN = list.filter(function (g) { return g.status !== "onSale"; }).length;
+
+      if (!list.length) {
+        meBody(blockEmpty("🤍", "还没有收藏", "在商品详情点「收藏」就会出现在这里",
+          '<button class="btn fill sm" data-nav="#/home">去逛逛</button>'));
+        return;
+      }
+
+      var bar = msBar("共 <b>" + list.length + "</b> 件收藏" +
+        (deadN ? ' · 其中 <b>' + deadN + "</b> 件已失效" : ""),
+        '<span class="ms-hint">失效的商品也保留，方便回头找</span>');
+
+      meBody(bar + '<div class="fav-grid">' + list.map(function (g) {
+        var off = g.status !== "onSale";
+        return '<button class="fav-card' + (off ? " off" : "") + '" data-nav="#/goods/' + esc(g.id) + '">' +
+          '<span class="fc-art">' + imgbox(g.cover) +
+            (off ? '<span class="fc-dead">已失效（' + esc(g.statusLabel) + '）</span>' : "") + "</span>" +
+          '<span class="fc-b"><b class="fc-t">' + esc(g.title) + "</b>" +
+            '<i class="fc-m">' + (off ? "商品还在，可点进去看"
+              : esc(g.catName) + " · " + esc(g.sellerName)) + "</i>" +
+            (off ? "" : '<span class="fc-p price">' + money(g.priceText) + "</span>") +
+          "</span></button>";
+      }).join("") + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ---------- 信誉明细：一张分数卡 ＋ 流水 ＋ 评价 ----------
+     流水原来是「每条一个 .row」，每行都带描边与硬投影，四行看下来像叠了四层纸；
+     现在收成「一张纸 ＋ 虚线分隔」，空状态也从一个大方块换成一行小字。 */
+  function loadCredit(promise, token) {
+    promise.then(function (c) {
+      if (token !== renderToken) return;
+
+      var ledger = (c.ledger || []).map(function (l) {
+        var plus = l.delta >= 0;
+        return '<div class="led-row">' +
+          '<div class="lr-b"><b>' + esc(l.item) + "</b>" +
+            '<span class="lr-t">' + esc(l.atText) + "</span></div>" +
+          '<span class="lr-d ' + (plus ? "up" : "down") + '">' + (plus ? "+" : "") + l.delta + "</span>" +
+        "</div>";
+      }).join("");
+
+      var revs = (c.reviews || []).map(function (r) {
+        return '<div class="led-row rev">' +
+          '<div class="lr-b">' +
+            '<b class="lr-stars">' + "★".repeat(r.stars) +
+              '<i>' + "★".repeat(5 - r.stars) + "</i></b>" +
+            (r.text ? '<span class="lr-text">' + esc(r.text) + "</span>" : "") +
+            '<span class="lr-t">' + esc(r.fromName) + " · " + esc(r.atText) + "</span></div>" +
+        "</div>";
+      }).join("");
+
+      var empt = function (txt) { return '<div class="list-empty">' + txt + "</div>"; };
+
+      var score =
+        '<div class="ms-score">' +
+          '<div class="sc-num"><b>' + (c.reputation == null ? "—" : c.reputation) + "</b><i>分</i></div>" +
+          '<div class="sc-t"><b>' + esc(c.level || "暂无等级") + "</b>" +
+            "<span>" + esc(c.note || "") + "</span></div>" +
+        "</div>";
+
+      meBody(score +
+        '<div class="sect">信誉流水（' + (c.ledger || []).length + "）</div>" +
+        '<div class="led-card">' +
+          (ledger || empt("还没有流水 —— 完成第一笔交易就会有了")) + "</div>" +
+        '<div class="sect">收到的评价（' + (c.reviews || []).length + "）</div>" +
+        '<div class="led-card">' +
+          (revs || empt(c.reputation == null
+            ? "还没有评价 —— 完成第一笔交易后就会有了"
+            : "还没有同学给你留评价")) + "</div>");
+    }).catch(function (e) { if (token === renderToken) meBody(blockError(e)); });
+  }
+
+  /* ============================================================
+   * 十一（续）、设置（P18）
+   *   四组设置：账号 / 通知 / 隐私 / 关于 + 危险区。
+   *   通知与手机号可见范围写服务端 users 表；换设备登录仍然生效。
+   *   注销采用匿名化：有进行中订单会被 409 拦住，成功后清会话回登录页。
+   * ============================================================ */
+  var settingsView = null;
+
+  function viewSettings() {
+    if (!S.me) { nav("#/settings"); return; }
+    var token = ++renderToken;
+    var viewP = S.meView ? Promise.resolve(S.meView) : api.me.view().then(function (v) {
+      S.meView = v; S.me = v.user;
+      S.badges = { m: v.unreadMessages, n: v.unreadNotices };
+      return v;
+    });
+
+    shell(blockLoading("正在加载设置…"), { title: "设置", back: "#/me", search: false });
+    Promise.all([viewP, api.me.settings()]).then(function (rs) {
+      if (token !== renderToken) return;
+      settingsView = { view: rs[0], settings: rs[1] };
+      paintSettings(settingsView);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "设置", back: "#/me", search: false });
+    });
+  }
+
+  function paintSettings(v) {
+    var view = (v && v.view) || { user: S.me };
+    var u = view.user || S.me;
+    var s = (v && v.settings) || {
+      notifyMessage: true, notifyOrder: true, notifySystem: true,
+      phoneVisibility: "deal", campus: u.campus, activeOrders: 0
+    };
+    var n = { message: s.notifyMessage, order: s.notifyOrder, system: s.notifySystem };
+    var allOff = !n.message && !n.order && !n.system;
+    var active = s.activeOrders || 0;
+    var campus = s.campus || u.campus || "—";
+
+    function srow(o) {
+      return '<div class="set-row' + (o.cls ? " " + o.cls : "") + '">' +
+        (o.ic ? '<span class="sr-ic">' + o.ic + "</span>" : "") +
+        '<div class="sr-main"><b>' + o.title + "</b>" + (o.sub ? "<span>" + o.sub + "</span>" : "") + "</div>" +
+        (o.right || "") + "</div>";
+    }
+    function sw(key, label, desc) {
+      var on = !!n[key];
+      return '<div class="set-row"><div class="sr-main"><b>' + label + "</b><span>" + desc + "</span></div>" +
+        '<button class="sw' + (on ? " on" : "") + '" role="switch" aria-checked="' + on +
+        '" aria-label="' + label + '" data-pref="' + key + '"></button></div>';
+    }
+
+    var verify = u.verify === "verified"
+      ? '<span class="tag ok">' + esc(u.verifyLabel || "已认证") + "</span>"
+      : '<span class="tag warn">' + esc(u.verifyLabel || "未认证") + "</span>";
+
+    var account =
+      '<div class="set-group"><div class="set-gt">账号</div><div class="set-card">' +
+      srow({
+        ic: "📱", title: "手机号",
+        sub: "用于登录与找回账号，这里只显示脱敏号码",
+        right: '<span class="sr-val">' + esc(u.phone || "—") + "</span>"
+      }) +
+      srow({
+        ic: "🏫", title: "校区",
+        sub: "校园面交范围" + (active > 0 ? "；有 " + active + " 笔进行中的订单，面交地点按原约定" : ""),
+        right: '<span class="sr-val" style="display:flex;align-items:center;gap:8px">' +
+          esc(campus) + '<button class="btn sm ghost" data-act="edit-campus">修改</button></span>'
+      }) +
+      srow({
+        ic: "🎓", title: "学生认证",
+        sub: (u.studentNo ? "学号 " + esc(u.studentNo) + " · " : "") +
+          (u.grade || u.major ? esc((u.grade || "") + " " + (u.major || "")).trim() : "认证后才能在站内发布与私聊"),
+        right: '<span class="sr-val" style="display:flex;align-items:center;gap:8px">' + verify +
+          (u.verify === "verified" ? "" : '<button class="btn sm fill" data-act="verify">去认证</button>') +
+          "</span>"
+      }) +
+      srow({
+        ic: "🕘", title: "加入时间",
+        sub: "账号创建时间",
+        right: '<span class="sr-val">' + esc(u.joined || "—") + "</span>"
+      }) +
+      "</div></div>";
+
+    var notify =
+      '<div class="set-group"><div class="set-gt">通知</div>' +
+      (allOff
+        ? '<div class="banner neutral" style="margin-bottom:10px"><span>·</span><span><b>已关闭全部通知</b>可能错过订单动态。需要时随时可以再打开。</span></div>'
+        : "") +
+      '<div class="set-card">' +
+      sw("message", "新消息", "有人给你发私聊或议价时提醒") +
+      sw("order", "订单动态", "待付款、待面交、待收货等状态变化") +
+      sw("system", "系统通知", "认证结果、举报处置等站内通知") +
+      "</div>" +
+      '<div class="set-note">开关已保存到账号，换设备登录仍然生效；站内提醒的实际推送范围以系统能力为准。</div></div>';
+
+    var visOpts = [
+      ["deal", "交易达成后可见", "默认：订单进入「待面交」后，买卖双方互看手机号"],
+      ["campus", "仅认证同校可见", "只有同校且已认证的同学能看到你的号码"],
+      ["none", "不公开", "其余场景不展示；交易达成后仍按 BR12 向对方公开"]
+    ];
+    var privacy =
+      '<div class="set-group"><div class="set-gt">隐私</div><div class="set-card">' +
+      '<div class="set-row"><div class="sr-main"><b>手机号可见范围</b>' +
+      "<span>偏好已保存到账号；任何选项都不影响订单达成后交易双方互看（BR12）</span></div></div>" +
+      '<div class="vis-opts">' + visOpts.map(function (o) {
+        var on = s.phoneVisibility === o[0];
+        return '<button class="vis-opt' + (on ? " on" : "") + '" data-vis="' + o[0] + '">' +
+          '<span class="radio"></span><span class="vt"><b>' + o[1] + "</b><i>" + o[2] + "</i></span></button>";
+      }).join("") + "</div></div></div>";
+
+    var about =
+      '<div class="set-group"><div class="set-gt">关于</div><div class="set-card">' +
+      srow({ ic: "📦", title: "版本", sub: "同窗集 · 校园二手交易平台", right: '<span class="sr-val">v1.0.0</span>' }) +
+      '<button class="set-row as-btn" data-act="show-agreement"><span class="sr-ic">📄</span>' +
+      '<div class="sr-main"><b>用户协议</b><span>注册前勾选的那一份，可随时回看</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn" data-act="show-privacy"><span class="sr-ic">🔐</span>' +
+      '<div class="sr-main"><b>隐私政策</b><span>手机号、学号与交易信息的可见范围</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn" data-act="open-feedback"><span class="sr-ic">💬</span>' +
+      '<div class="sr-main"><b>问题反馈</b><span>遇到问题？把页面与时间点告诉我们</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn" data-act="reset-settings"><span class="sr-ic">↺</span>' +
+      '<div class="sr-main"><b>恢复默认设置</b><span>通知开关与手机号可见范围回到默认值</span></div><span class="sr-arrow">›</span></button>' +
+      "</div></div>";
+
+    var danger =
+      '<div class="set-group"><div class="set-gt">账号操作</div><div class="set-card">' +
+      '<button class="set-row as-btn" data-act="logout"><span class="sr-ic">🚪</span>' +
+      '<div class="sr-main"><b>退出登录</b><span>回到登录页，随时可以再登录</span></div><span class="sr-arrow">›</span></button>' +
+      '<button class="set-row as-btn danger" data-act="delete-account"><span class="sr-ic">⚠️</span>' +
+      '<div class="sr-main"><b>注销账号</b><span>不可逆：账号将匿名化，无法再登录' +
+      (active > 0 ? "（还有 " + active + " 笔进行中订单，暂不可注销）" : "") +
+      "</span></div><span class=\"sr-arrow\">›</span></button>" +
+      "</div></div>";
+
+    shell(
+      '<div class="set-hero"><h1>设置</h1><p>账号资料、通知与隐私偏好</p></div>' +
+      account + notify + privacy + about + danger,
+      { title: "设置", back: "#/me", search: false });
+  }
+
+  function showInfo(title, paras) {
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal agr-modal"><h3>' + esc(title) + "</h3>" +
+      '<div class="agr-body">' + paras.map(function (p) {
+        return "<h4>" + esc(p[0]) + "</h4><p>" + esc(p[1]) + "</p>";
+      }).join("") + "</div>" +
+      '<button class="btn fill" style="width:100%;margin-top:14px" data-act="close-modal">知道了</button></div>';
+    app.appendChild(mask);
+  }
+
+  function showMeetMap() {
+    showInfo("校内面交点地图", [
+      ["图书馆一楼大厅", "最常用：光线好、有座位，适合验书与验数码。约在服务台附近，别在楼梯口挡路。"],
+      ["各宿舍楼下门厅", "大件（桌子、小冰箱、自行车）优先在楼下交易，买家可以直接搬走。"],
+      ["教学楼 A 区门厅", "课间顺路交易的首选；人流大，记得当面验货再付款。"],
+      ["操场看台", "晚上人少时的备选点；不建议单独在偏僻角落交易。"],
+      ["规则提醒", "仅限校内公共地点当面交割，不邮寄、不跑腿（BR04）。交易前先确认对方学生认证状态。"]
+    ]);
+  }
+
+  function showReport() {
+    showInfo("举报与申诉", [
+      ["什么情况可以举报", "虚假描述、货不对板、诱导私下转账、骚扰、违禁物品，或其他违反校园交易公约的行为。"],
+      ["怎么举报", "在商品详情或订单详情联系对方与管理员，并保留聊天记录；也可以到「设置 → 问题反馈」提交订单号、页面与时间点。"],
+      ["处理流程", "管理员核实后会下架商品、驳回举报或冻结账号；涉及资金托管的订单会先暂停划转（模拟）。"],
+      ["本版说明", "管理端（P20—P22）尚未接入用户端，本页只说明举报口径；提交入口目前走问题反馈。"]
+    ]);
+  }
+
+  function showContact() {
+    showInfo("联系我们", [
+      ["项目说明", "同窗集是课程项目，不提供真实客服与资金服务；页面上的支付与托管均为模拟。"],
+      ["问题反馈", "登录后到「设置 → 问题反馈」提交问题描述、页面地址与出现时间，管理员会在工作日内处理。"],
+      ["校园管理员", "如涉及账号安全或线下纠纷，请同时联系所在学院辅导员或校园保卫处。"],
+      ["数据与隐私", "手机号、学号与交易记录的可见范围见《隐私政策》；需要更正信息可通过问题反馈提出。"]
+    ]);
+  }
+
+  function showPrivacy() {
+    var paras = [
+      ["一、我们收集什么", "为完成校园实名交易，同窗集会收集你的手机号、昵称、校区与学号认证信息；商品与订单信息用于撮合交易与售后处理。"],
+      ["二、手机号怎么展示", "手机号默认仅在订单进入「待面交」后向交易对方展示；其余场景只显示脱敏号码（如 138****0000）。无论你在设置里选择哪种可见范围，都不影响已达成订单的双方互看（BR12）。"],
+      ["三、学号与认证资料", "学号用于确认本校在读身份，认证通过后只读保存；其他同学只能看到「已认证」徽章，看不到完整学号。"],
+      ["四、本机偏好", "通知开关与手机号可见范围目前保存在你的浏览器本地（localStorage），不会上传服务端；清除浏览器数据后会回到默认值。"],
+      ["五、联系与申诉", "如对信息展示有异议，可通过问题反馈联系管理员；核实后我们会更正或删除相应信息。"]
+    ];
+    var mask = document.createElement("div");
+    mask.className = "modal-mask";
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal agr-modal"><h3>隐私政策</h3>' +
+      '<div class="m-sub">同窗集课程项目演示文本</div>' +
+      '<div class="agr-body">' + paras.map(function (p) {
+        return "<h4>" + p[0] + "</h4><p>" + esc(p[1]) + "</p>";
+      }).join("") + "</div>" +
+      '<button class="btn fill" style="width:100%;margin-top:14px" data-act="close-modal">我知道了</button></div>';
+    app.appendChild(mask);
+  }
+
+  /* 学生认证（P02）：已认证只读展示；未认证给一个能真正提交的表单。
+     接口沿用 /api/auth/verify，成功后直接刷新当前页，不把用户丢回首页。 */
+  function showVerify() {
+    var u = S.me || {};
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    var verified = u.verify === "verified";
+    var body = verified
+      ? '<div class="pay-result" style="padding:6px 0 10px"><div class="big">🎓</div>' +
+        '<div class="t">已完成学生认证</div>' +
+        '<div class="s">学号 ' + esc(u.studentNo || "—") +
+        (u.grade || u.major ? "<br>" + esc((u.grade || "") + " " + (u.major || "")).trim() : "") +
+        "<br>认证后可以在站内发布商品与发起私聊（BR01）</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:10px" data-act="close-modal">知道了</button>'
+      : '<h3>学生认证</h3>' +
+        '<div class="m-sub">仅限本校在读学生。学号只用于核验身份，不会展示给其他同学。</div>' +
+        '<div class="field" data-f="sv-no"><label for="sv-no">学号</label>' +
+        '<input id="sv-no" maxlength="12" placeholder="8—12 位数字" autocomplete="off"><div class="emsg"></div></div>' +
+        '<div class="field" data-f="sv-grade"><label for="sv-grade">年级（选填）</label>' +
+        '<input id="sv-grade" maxlength="16" placeholder="如 2023级" autocomplete="off"><div class="emsg"></div></div>' +
+        '<div class="field" data-f="sv-major"><label for="sv-major">专业（选填）</label>' +
+        '<input id="sv-major" maxlength="32" placeholder="如 软件工程" autocomplete="off"><div class="emsg"></div></div>' +
+        '<div class="form-msg" role="status" aria-live="polite"></div>' +
+        '<button class="btn fill" style="width:100%" data-act="verify-submit">提交认证</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div>';
+    mask.innerHTML = '<div class="modal">' + body + "</div>";
+    document.body.appendChild(mask);
+
+    function err(name, msg) {
+      var box = mask.querySelector('[data-f="' + name + '"]');
+      if (!box) return;
+      box.classList.add("err");
+      box.querySelector(".emsg").textContent = msg;
+    }
+    mask.addEventListener("click", function (ev) {
+      if (!ev.target.closest('[data-act="verify-submit"]')) return;
+      var no = (mask.querySelector("#sv-no").value || "").trim();
+      var msg = mask.querySelector(".form-msg");
+      mask.querySelectorAll(".field").forEach(function (f) { f.classList.remove("err"); });
+      if (!/^\d{8,12}$/.test(no)) {
+        err("sv-no", "学号应为 8—12 位数字");
+        return;
+      }
+      var btn = ev.target.closest('[data-act="verify-submit"]');
+      btn.disabled = true;
+      btn.textContent = "认证中…";
+      msg.textContent = "";
+      api.auth.verify({
+        studentNo: no,
+        grade: (mask.querySelector("#sv-grade").value || "").trim(),
+        major: (mask.querySelector("#sv-major").value || "").trim()
+      }).then(function (me) {
+        S.me = me;
+        if (S.meView) S.meView.user = me;
+        mask.remove();
+        toast("认证通过，现在可以发布与私聊了");
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交认证";
+        if (e.status === 400 && e.data && e.data.studentNo) err("sv-no", e.data.studentNo);
+        msg.textContent = e.message || "认证失败，请稍后重试";
+        if (e.isAuth) fail(e, "认证失败");
+      });
+    });
+  }
+
+  function saveSettings(payload, okMsg) {
+    api.me.updateSettings(payload).then(function (s) {
+      if (settingsView) {
+        settingsView.settings = s;
+        paintSettings(settingsView);
+      }
+      toast(okMsg || "设置已保存");
+    }).catch(function (e) { fail(e, "保存设置失败"); });
+  }
+
+  function showCampus() {
+    var cur = (settingsView && settingsView.settings && settingsView.settings.campus) ||
+      (S.me && S.me.campus) || "东校区";
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>修改校区</h3>' +
+      '<div class="m-sub">校区决定你在首页看到的范围；进行中的订单仍按原面交约定继续。</div>' +
+      ["东校区", "西校区"].map(function (c) {
+        return '<button class="vis-opt' + (cur === c ? " on" : "") + '" data-campus-pick="' + c + '">' +
+          '<span class="radio"></span><span class="vt"><b>' + c + "</b>" +
+          "<i>" + (c === "东校区" ? "主校区，图书馆与宿舍区集中" : "西校区，教学楼与实验楼集中") + "</i></span></button>";
+      }).join("") +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%;margin-top:8px" data-campus-save disabled>保存校区</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    var picked = cur;
+    function sync() {
+      mask.querySelectorAll("[data-campus-pick]").forEach(function (b) {
+        b.classList.toggle("on", b.getAttribute("data-campus-pick") === picked);
+      });
+      var btn = mask.querySelector("[data-campus-save]");
+      btn.disabled = picked === cur;
+    }
+    mask.addEventListener("click", function (ev) {
+      var pick = ev.target.closest("[data-campus-pick]");
+      if (pick) { picked = pick.getAttribute("data-campus-pick"); sync(); return; }
+      var save = ev.target.closest("[data-campus-save]");
+      if (!save) return;
+      var msg = mask.querySelector(".form-msg");
+      save.disabled = true;
+      save.textContent = "保存中…";
+      api.me.updateCampus(picked).then(function (u) {
+        S.me = u;
+        if (S.meView) S.meView.user = u;
+        if (settingsView) {
+          settingsView.view.user = u;
+          settingsView.settings.campus = u.campus;
+        }
+        mask.remove();
+        paintSettings(settingsView);
+        toast("校区已更新为 " + u.campus);
+      }).catch(function (e) {
+        save.disabled = false;
+        save.textContent = "保存校区";
+        if (msg) msg.textContent = e.message || "保存失败，请重试";
+      });
+    });
+    sync();
+  }
+
+  function showFeedback() {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>问题反馈</h3>' +
+      '<div class="m-sub">写清页面与操作步骤，管理员才能复现。本条反馈会保存到服务端。</div>' +
+      '<div class="field" data-f="fb"><label for="fb-text">反馈内容</label>' +
+      '<textarea id="fb-text" maxlength="300" placeholder="例如：在设置页点保存校区没有反应，出现时间 10:20"></textarea>' +
+      '<div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-fb-submit>提交反馈</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-fb-submit]");
+      if (!btn) return;
+      var box = mask.querySelector("#fb-text");
+      var msg = mask.querySelector(".form-msg");
+      var text = (box.value || "").trim();
+      if (text.length < 5) {
+        var f = mask.querySelector('[data-f="fb"]');
+        f.classList.add("err");
+        f.querySelector(".emsg").textContent = "反馈内容至少 5 个字";
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.me.feedback(text).then(function () {
+        mask.remove();
+        toast("反馈已提交，感谢你的帮助");
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交反馈";
+        msg.textContent = e.message || "提交失败，请稍后重试";
+      });
+    });
+  }
+
+  function showDeleteAccount() {
+    var active = (settingsView && settingsView.settings && settingsView.settings.activeOrders) || 0;
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    if (active > 0) {
+      mask.innerHTML = '<div class="modal"><h3>暂时不能注销</h3>' +
+        '<div class="m-sub">你还有 <b>' + active + '</b> 笔进行中的订单</div>' +
+        '<div class="banner warn"><span>!</span><span><b>先完成或取消订单</b>' +
+        "有进行中的订单时注销会把对方卡在半路，所以这里必须拦住。</span></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:14px" data-act="delete-orders">查看我的订单</button>' +
+        '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">知道了</button></div></div>';
+      document.body.appendChild(mask);
+      return;
+    }
+    mask.innerHTML = '<div class="modal"><h3>注销账号</h3>' +
+      '<div class="m-sub">这是不可逆操作。注销后手机号与昵称会被匿名化，无法再登录。</div>' +
+      '<div class="banner danger"><span>!</span><span><b>历史订单与评价仍会保留</b>' +
+      "但会显示为「已注销用户」，这是为了保证交易另一方的记录完整。</span></div>" +
+      '<div class="field" data-f="del"><label for="del-confirm">请输入「我确认注销」</label>' +
+      '<input id="del-confirm" autocomplete="off" placeholder="我确认注销"><div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%;background:var(--danger);box-shadow:none" data-del-submit disabled>确认注销</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    var input = mask.querySelector("#del-confirm");
+    var btn = mask.querySelector("[data-del-submit]");
+    input.addEventListener("input", function () {
+      btn.disabled = input.value.trim() !== "我确认注销";
+    });
+    mask.addEventListener("click", function (ev) {
+      if (!ev.target.closest("[data-del-submit]")) return;
+      var msg = mask.querySelector(".form-msg");
+      btn.disabled = true;
+      btn.textContent = "注销中…";
+      api.me.deleteAccount().then(function () {
+        mask.remove();
+        S.me = null; S.meView = null; S.badges = { m: 0, n: 0 }; settingsView = null;
+        toast("账号已注销");
+        location.hash = "#/login";
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "确认注销";
+        msg.textContent = e.message || "注销失败，请稍后重试";
+      });
+    });
+  }
+
+  /* ============================================================
+   * 十二、订单详情（P13）
+   * ============================================================ */
+  function viewOrder(id) {
+    if (!S.me) { nav("#/order/" + id); return; }
+    var token = ++renderToken;
+    shell(blockLoading("正在打开订单…"), { title: "订单详情", noTab: true, search: false });
+
+    api.orders.detail(id).then(function (o) {
+      if (token !== renderToken) return;
+
+      var steps = [["pendingPay", "待付款"], ["pendingMeet", "待面交"], ["pendingReceive", "待收货"], ["done", "已完成"]];
+      var cancelled = o.status === "canceled";
+      var idx = steps.map(function (s) { return s[0]; }).indexOf(o.status);
+      var flow = cancelled
+        ? '<div class="banner neutral"><span>·</span><span><b>已取消</b>' + esc(o.cancelReason || "") +
+          " · 已模拟退款（BR14）</span></div>"
+        : '<div class="subbar" style="margin-bottom:12px">' + steps.map(function (s, i) {
+            var cls = i < idx ? "chip" : (i === idx ? "chip on" : "chip");
+            var mark = i < idx ? "✓ " : (i === idx ? "● " : "");
+            return '<span class="' + cls + '">' + mark + s[1] + "</span>";
+          }).join("") + "</div>";
+
+      var contact = '<div class="card" style="padding:12px 14px;margin-bottom:12px">' +
+        '<div class="meta">面交：' + esc(o.meetPlace || "—") + "</div>" +
+        '<div class="meta">对方：' + esc(o.peerName) + "（" + esc(o.peerCampus || "") + "）" +
+        repBadge({ reputation: o.peerReputation, level: "" }) + "</div>" +
+        '<div class="meta">联系方式：<b>' + esc(o.contactPhone || "—") + "</b> · " + esc(o.contactHint || "") + "</div>" +
+        (o.paidAt ? '<div class="meta">付款时间：' + esc(o.paidAt) + "</div>" : "") +
+        "</div>";
+
+      var ops = (o.actionPrimary ? '<button class="btn fill" data-order-act="' + esc(o.id) + '" data-what="' +
+          esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
+        (o.actionSecondary ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="' +
+          esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "") +
+        '<button class="tb-btn" data-report="order" data-rid="' + esc(o.id) + '">举报</button>';
+
+      shell(
+        '<div class="card" style="padding:14px;margin-bottom:12px">' +
+        '<div class="d-price-row"><span class="price">' + money(o.amountText) + "</span>" +
+        statusTag(o.status, o.statusLabel, "order") + "</div>" +
+        '<div class="d-title" data-nav="#/goods/' + esc(o.goodsId) + '" style="cursor:pointer">' + esc(o.goodsTitle) + "</div>" +
+        '<div class="meta">订单号 ' + esc(o.id) + " · " + esc(o.createdAt) + "</div>" +
+        '<div class="hint" style="margin-top:8px">金额为模拟资金（BR14）：不产生真实扣款，双方确认后才视为完成。</div></div>' +
+        flow + contact +
+        '<div class="banner info"><span>·</span><span>资金由平台托管（模拟），确认收货后才会打给卖家（BR15）。</span></div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + ops + "</div>" +
+        '<div class="sect">订单轨迹</div><div class="rows">' +
+        '<div class="row"><div class="body"><div class="t" style="font-weight:400">下单</div>' +
+        '<div class="meta">' + esc(o.createdAt) + " · " + (o.role === "buyer" ? "你买入" : "你卖出") + "</div></div></div>" +
+        (o.paidAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">模拟支付成功，资金已托管</div>' +
+          '<div class="meta">' + esc(o.paidAt) + "</div></div></div>" : "") +
+        '<div class="row"><div class="body"><div class="t" style="font-weight:400">买方确认：' +
+        (o.buyerOk ? "已确认" : "未确认") + " ｜ 卖方确认：" + (o.sellerOk ? "已确认" : "未确认") + "</div>" +
+        '<div class="meta">单方确认不等于完成 —— 两边都确认才转为已完成</div></div></div>' +
+        "</div>",
+        { title: "订单详情", noTab: true, search: false, back: "#/me" });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "订单详情", noTab: true, search: false });
+    });
+  }
+
+  /* ============================================================
+   * 十三、卖家主页（P07）／分类与求购广场（P04 / P16）
+   * ============================================================ */
+  function viewSeller(uid) {
+    var token = ++renderToken;
+    shell(blockLoading("正在加载卖家主页…"), { title: "卖家主页", noTab: true, search: false });
+
+    Promise.all([
+      api.goods.list({ seller: uid, page: 1, size: 30 }),
+      api.userCredit(uid).catch(function () { return null; })
+    ]).then(function (r) {
+      if (token !== renderToken) return;
+      var page = r[0], credit = r[1];
+      var u = (credit && credit.user) || { id: uid, nickname: "已注销用户", campus: "" };
+      var items = (page.items || []).filter(function (g) { return g.status === "onSale"; });
+      var revs = (credit && credit.reviews) || [];
+
+      var revHtml = revs.length
+        ? revs.map(function (rv) {
+            return '<div class="row"><div class="body"><div class="t" style="font-weight:400">' +
+              "★".repeat(rv.stars) + '<span style="color:var(--text3)">' + "★".repeat(5 - rv.stars) + "</span> " +
+              esc(rv.text || "") + '</div><div class="meta">' + esc(rv.fromName) + " · " + esc(rv.atText) + "</div></div></div>";
+          }).join("")
+        : blockEmpty("·", "还没有评价",
+            credit && credit.reputation == null ? "未录入 —— 完成第一笔交易后就会有了" : "");
+
+      shell(
+        '<div class="me-head">' + avatarHtml(u.nickname || "?", u.id, "lg") +
+        '<div class="who"><b>' + esc(u.nickname) + "</b>" +
+        '<div class="sub">' + repBadge({ reputation: credit ? credit.reputation : null, level: credit ? credit.level : "" }) + "</div>" +
+        '<div class="sub">' + esc(u.campus) + " · " + esc(u.verify || "") + "</div></div></div>" +
+        '<div class="sect">在售（' + items.length + "）</div>" +
+        (items.length
+          ? '<div class="grid">' + items.map(function (g) {
+              return '<div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' + imgbox(g.cover) +
+                '<div class="info"><div class="t">' + esc(g.title) + '</div><div class="p price">' +
+                money(g.priceText) + "</div></div></div>";
+            }).join("") + "</div>"
+          : blockEmpty("·", "暂无在售商品", "这位同学现在没有在卖的东西")) +
+        '<div class="sect">收到的评价（' + revs.length + "）</div><div class=\"rows\">" + revHtml + "</div>",
+        { title: "卖家主页", noTab: true, search: false });
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "卖家主页", noTab: true, search: false });
+    });
+  }
+
+  /* ---------- P04 分类浏览（只做分类；求购已独立成 P16） ----------
+     2026-11-16 重做：手机端原来是四张通栏大卡（16:9 大图 + 三段文案 + 标签云），
+     四个品类要翻一屏半，扫一眼比不出来。改成 2×2 货架格：
+     一行两格，每格「图 + 名 + 在卖几件 + 两个标签」，一屏看完全部品类。 */
+  var CATE_DESC = {
+    "CAT-BOOK": "按课程与专业找教材、笔记",
+    "CAT-DORM": "桌子、收纳、小家电",
+    "CAT-DIGI": "手机、平板、耳机、配件"
+  };
+
+  function viewCate() {
+    if (!S.categories.length) {
+      shell(blockLoading("正在加载分类…"), { title: "分类", search: false });
+      loadMeta().then(viewCate);
+      return;
+    }
+    paintCate();
+    if (!S.cateCounts) loadCateCounts();
+  }
+
+  /* 每个品类各取一个 total（size=1 只要计数），外加求购广场还在找的条数。
+     数量拿不到就显示「…」，宁可留白也不编数字。 */
+  function loadCateCounts() {
+    var jobs = S.categories.map(function (c) {
+      return api.goods.list({ cat: c.id, status: "onSale,reserved,needPhoto", page: 1, size: 1 })
+        .then(function (r) { return r.total; })
+        .catch(function () { return null; });
+    });
+    jobs.push(api.wants().then(function (ws) {
+      return (ws || []).filter(function (w) { return w.open; }).length;
+    }).catch(function () { return null; }));
+
+    Promise.all(jobs).then(function (ns) {
+      S.cateCounts = ns;
+      if ((location.hash || "").indexOf("#/cate") === 0) paintCate();
+    });
+  }
+
+  function paintCate() {
+    shell(catePageHtml(), { title: "分类", search: false, navTabs: true });
+  }
+
+  function catePageHtml() {
+    var n = S.cateCounts || [];
+    var wantN = n[S.categories.length];
+
+    var tiles = S.categories.map(function (c, i) {
+      var key = String(c.id).replace("CAT-", "").toLowerCase();
+      var tags = c.tags || [];
+      var head = tags.slice(0, 2);
+      var rest = tags.length - head.length;
+      return '<div class="cate-tile" data-cat="' + esc(c.id) + '">' +
+        '<div class="ct-art"><img src="/img/cats/' + esc(key) + '.jpg" alt="' + esc(c.name) + '" loading="lazy">' +
+          '<span class="ct-n">' + (n[i] == null ? "…" : n[i] + " 件在卖") + "</span></div>" +
+        '<div class="ct-body">' +
+          '<div class="ct-h"><h3>' + esc(c.name) + '</h3><span class="ct-go">→</span></div>' +
+          "<p>" + esc(CATE_DESC[c.id] || (c.name + "类目下的好物。")) + "</p>" +
+          '<div class="ct-tags">' + head.map(function (t) {
+            return '<span data-home-tag="' + esc(t) + '" data-tag-cat="' + esc(c.id) + '">' + esc(t) + "</span>";
+          }).join("") + (rest > 0 ? '<span class="more">+' + rest + "</span>" : "") + "</div>" +
+        "</div></div>";
+    }).join("");
+
+    /* 第 4 格：求购广场。它不是第四个品类（所以不配品类图），
+       但「想买却没有人在卖」确实是从这个页面长出去的一条路 */
+    var wantTile =
+      '<div class="cate-tile no-art" data-nav="#/wants">' +
+        '<div class="ct-art"><span class="ct-ico">📣</span></div>' +
+        '<div class="ct-body">' +
+          '<div class="ct-h"><h3>求购广场</h3><span class="ct-go">→</span></div>' +
+          "<p>想买的没人卖？发一条，有货的同学来聊</p>" +
+          '<div class="ct-tags"><span class="more">' +
+            (wantN == null ? "看看大家在找什么" : wantN + " 条还在等货") + "</span></div>" +
+        "</div></div>";
+
+    return '<div class="cate">' +
+      '<div class="cate-head"><h1>你想找什么</h1>' +
+        "<p>三大品类里，本校同学正在卖的都摆在架上了。</p></div>" +
+      '<div class="cate-grid">' + tiles + wantTile + "</div>" +
+      '<p class="cate-foot">没找到想要的？<a href="javascript:;" data-nav="#/wants">去求购广场发一条</a>，有货的同学会来聊。</p>' +
+    "</div>";
+  }
+
+  /* ---------- P16 求购广场（独立页） ----------
+     为什么要独立：求购不是第四个品类，它解决的是「想买但没有人在卖」。
+     挂在分类页尾巴上、又占着导航栏一个位置，两头都不对——
+     导航栏该只放品类，求购做成首页的频道入口 + 自己的页面。 */
+  function viewWants() {
+    var token = ++renderToken;
+    shell(blockLoading("正在加载求购…"), { title: "求购广场", search: false, navTabs: true, crumb: false });
+
+    api.wants().then(function (list) {
+      if (token !== renderToken) return;
+      ui.wantCache = list || [];
+      renderWants();
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      shell(blockError(e), { title: "求购广场", search: false, navTabs: true, crumb: false });
+    });
+  }
+
+  /* 求购广场（P16）—— 2026-11-16 重构
+     原来是一行行的「列表条目」：标题和价格挤在同一行，三条需求读起来像收件箱。
+     广场应该是「需求墙」：一条需求一张纸片，价格是主角，署名与响应数垫底，
+     停上去纸片抬起来。底部那行小字代替原来那条大 banner。 */
+  function renderWants() {
+    var all = ui.wantCache || [];
+    var openN = all.filter(function (w) { return w.open; }).length;
+    var respN = all.reduce(function (s, w) { return s + (w.responders || 0); }, 0);
+
+    var shown = all.filter(function (w) {
+      return ui.wantFilter === "all" ? true : (ui.wantFilter === "closed" ? !w.open : w.open);
+    });
+    if (ui.wantSort === "hot") {
+      shown = shown.slice().sort(function (a, b) { return (b.responders || 0) - (a.responders || 0); });
+    }
+
+    function stat(label, n, unit) {
+      return '<div class="st"><b>' + n + "<i>" + unit + "</i></b><span>" + label + "</span></div>";
+    }
+
+    var hero =
+      '<section class="wp-hero">' +
+        '<div class="wp-ht">' +
+          '<span class="wp-kicker">需求墙 · WANTED</span>' +
+          "<h1>缺什么，就在这儿喊一声</h1>" +
+          "<p>本校同学把想要的东西贴在这里，有货的人直接开聊。<b>只做校内面交</b>，不做自动匹配。</p>" +
+        "</div>" +
+        '<button class="btn fill wp-pub" data-act="want-pub">＋ 发布求购</button>' +
+        '<div class="wp-stats">' +
+          stat("还在等货", openN, " 条") +
+          stat("累计响应", respN, " 次") +
+          stat("已关闭", all.length - openN, " 条") +
+        "</div>" +
+      "</section>";
+
+    var bar = '<div class="wp-bar">' +
+      '<div class="wfilter">' +
+      [["open", "进行中"], ["all", "全部"], ["closed", "已关闭"]].map(function (f) {
+        var n = f[0] === "all" ? all.length : (f[0] === "open" ? openN : all.length - openN);
+        return '<button class="chip' + (ui.wantFilter === f[0] ? " on" : "") +
+          '" data-want-filter="' + f[0] + '">' + f[1] + (n ? " " + n : "") + "</button>";
+      }).join("") + "</div>" +
+      '<div class="wsort">' +
+      '<button class="' + (ui.wantSort !== "hot" ? "on" : "") + '" data-want-sort="latest">最新</button>' +
+      '<button class="' + (ui.wantSort === "hot" ? "on" : "") + '" data-want-sort="hot">响应最多</button>' +
+      "</div></div>";
+
+    /* 墙上的最后一张「空位」：既把不满一行的格子补满，也是第二处发布入口 */
+    var addTile = '<button class="wp-add" data-act="want-pub">' +
+      '<span class="wa-plus">＋</span>' +
+      "<b>贴一条需求</b>" +
+      "<i>想要什么写一句，有货的同学会来聊</i></button>";
+
+    var body = shown.length
+      ? '<div class="wp-grid">' + shown.map(wantCardHtml).join("") + addTile + "</div>"
+      : blockEmpty("📣",
+          all.length ? "这个筛选下没有求购" : "还没有人贴需求",
+          all.length ? "换个筛选看看，或者你自己贴一条" : "想要什么就贴一条，有货的同学会来聊",
+          all.length
+            ? '<button class="btn ghost sm" data-want-filter="all">看全部</button>'
+            : '<button class="btn fill sm" data-act="want-pub">贴一条求购</button>');
+
+    shell(hero + bar + body +
+      '<p class="wp-note">求购不做自动匹配（Q05）：有货的同学会主动来聊；只做校内面交（BR04）。</p>',
+      /* 求购已是顶栏/底栏的一级页签，桌面再挂一条「← 返回 首页 / 求购广场」会跟导航打架 */
+      { title: "求购广场", search: false, navTabs: true, crumb: false });
+  }
+
+  /* 一张需求纸片：求购章 ＋ 日期 ＋ 状态 → 标题 → 价位 → 落款（谁要的、多少人响应）→ 主操作 */
+  function wantCardHtml(w) {
+    var title = String(w.title || "").replace(/^求购[：:]\s*/, "");
+    var st = w.open
+      ? '<span class="wc-st">进行中</span>'
+      : '<span class="wc-st off">已关闭</span>';
+
+    var cta;
+    if (w.open && !w.mine) {
+      cta = '<button class="btn fill wc-cta" data-want-chat="' + esc(w.id) + '">我有货，聊聊</button>';
+    } else if (w.mine) {
+      cta = '<span class="wc-own">这条是你自己贴的</span>';
+    } else {
+      cta = '<span class="wc-own">已经收下了，不再等货</span>';
+    }
+
+    return '<article class="want-card' + (w.open ? "" : " closed") + '" data-want-id="' + esc(w.id) + '">' +
+      '<div class="wc-top">' +
+        '<span class="wc-stamp">求购</span>' +
+        (w.createdAtText ? '<span class="wc-date">' + esc(w.createdAtText) + "</span>" : "") +
+        st +
+      "</div>" +
+      '<h3 class="wc-title">' + esc(title) + "</h3>" +
+      '<div class="wc-price">' + esc(w.rangeText || "价位待定") + "</div>" +
+      '<div class="wc-phint">' + (w.rangeText ? "愿意出的价位" : "还没写价位，聊的时候再谈") + "</div>" +
+      '<div class="wc-foot">' +
+        '<span class="wc-who">' + avatarHtml(w.byName, w.byUserId, "sm") +
+          "<span>" + esc(w.byName) + (w.byCampus ? " · " + esc(w.byCampus) : "") + "</span></span>" +
+        '<span class="wc-resp"><b>' + (w.responders || 0) + "</b> 人响应</span>" +
+      "</div>" + cta + "</article>";
+  }
+
+  /* ============================================================
+   * 十四、路由
+   * ============================================================ */
+  function route() {
+    stopChatPoll();   // 离开聊天页就停轮询；进入会话时 renderChat 会重新启动
+    var h = location.hash || "#/home";
+    if (h === "#/credit") {          // 旧地址归并到信誉明细（四个页签已拆成独立路由）
+      h = "#/me/credit";
+      if (history.replaceState) history.replaceState(null, "", h);
+      else location.hash = h;
+    }
+    var changed = ui.lastRoute !== h;
+    ui.lastRoute = h;
+    /* 草稿只在发布/编辑页内有效：离开就丢，下次进来必须是干净的一张表 */
+    if (h !== "#/publish" && h.indexOf("#/edit/") !== 0) ui.pubDraft = null;
+    if (h === "#/login") loginPage();
+    else if (h.indexOf("#/goods/") === 0) viewDetail(h.slice(8));
+    else if (h.indexOf("#/seller/") === 0) viewSeller(h.slice(9));
+    else if (h.indexOf("#/order/") === 0) viewOrder(h.slice(8));
+    else if (h.indexOf("#/me/") === 0) {
+      var meSub = h.slice(5);                      // "#/me/" 是 5 个字符：publish / orders / favs / credit
+      if (ME_PAGES[meSub]) viewMeSub(meSub);
+      else { history.replaceState(null, "", "#/me"); route(); }   // 拼错的子路径回总览
+    }
+    else if (h === "#/publish") viewPublish();
+    else if (h.indexOf("#/edit/") === 0) { ui.editId = h.slice(7); ui.editData = null; viewPublish(); }
+    else if (h === "#/messages") viewMessages();
+    else if (h === "#/notices") viewNotices();
+    else if (h.indexOf("#/chat/") === 0) viewChat(h.slice(7));
+    else if (h === "#/chat") viewChat();
+    else if (h === "#/me") viewMe();
+    else if (h === "#/settings") viewSettings();
+    else if (h === "#/wants") viewWants();
+    else if (h === "#/cate") viewCate();
+    else viewHome();
+    if (changed) window.scrollTo(0, 0);   // 同页重渲染（筛选/复用当前页）不跳回顶部
+  }
+
+  /* ============================================================
+   * 十五、事件委托
+   * ============================================================ */
+  document.addEventListener("click", function (e) {
+    /* 「回首页」类入口（logo / 面包屑首页 / 底部首页 / 页签首页）：顺手清掉筛选，
+       否则回到的是上次筛过的首页，看起来像“没回去” */
+    if (e.target.closest("[data-home-reset]")) {
+      ui.homeCat = "all";
+      ui.homeTag = "";
+      ui.homeQ = "";
+      ui.homeSort = "latest";
+      ui.lastCompact = false;
+      ui.homeKey = "";
+    }
+
+    /* 点搜索框以外的地方就结束「保持输入焦点」状态，避免下一次重排把焦点抢回搜索框 */
+    if (!e.target.closest("#home-q, #filter-q, [data-act='home-search']")) ui.homeFocus = false;
+
+    /* 协议弹层：点遮罩空白处也能关（跟正常网站一致） */
+    if (e.target.id === "agr-mask") { e.target.remove(); return; }
+    if (e.target.classList && e.target.classList.contains("modal-mask") && e.target.hasAttribute("data-closable")) {
+      e.target.remove();
+      return;
+    }
+
+    /* 账号菜单：点面板外任何地方都收起；点头像本身交给下面的 act 处理开关 */
+    var pop = document.getElementById("user-pop");
+    if (pop && !pop.hidden && !e.target.closest("#user-pop") && !e.target.closest('[data-act="user-menu"]')) {
+      pop.hidden = true;
+    }
+
+    /* 嵌在可点击卡片里的按钮要先于卡片导航处理，否则点按钮会跳页 */
+    var editEl = e.target.closest("[data-edit-goods]");
+    if (editEl) { openEditGoods(editEl.getAttribute("data-edit-goods")); return; }
+    var gstEl = e.target.closest("[data-gstatus]");
+    if (gstEl) {
+      changeGoodsInline(gstEl.getAttribute("data-gstatus"), gstEl.getAttribute("data-to"));
+      return;
+    }
+    var delEl = e.target.closest("[data-del-goods]");
+    if (delEl) { confirmDeleteGoods(delEl.getAttribute("data-del-goods")); return; }
+
+    var repEl = e.target.closest("[data-report]");
+    if (repEl) {
+      showReportDialog(repEl.getAttribute("data-report"), repEl.getAttribute("data-rid"));
+      return;
+    }
+
+    var addEl = e.target.closest("[data-addimg]");
+    if (addEl) { addPhoto(addEl.getAttribute("data-addimg")); return; }
+
+    /* 子页面「‹ 返回」：回父页面（历史不可靠，直达/刷新后会跳出站点） */
+    if (e.target.closest("[data-act='go-back']")) { nav(parentOf()); return; }
+
+    /* 页面里所有跳转都走 nav()。但卡片里若嵌着更近的「动作」元素（收藏/想要/操作按钮），
+       动作优先——否则点收藏心形会变成进详情页 */
+    var navEl = e.target.closest("[data-nav]");
+    var actInCard = e.target.closest("[data-act],[data-fav],[data-want-chat],[data-chat-goods]," +
+      "[data-order-act],[data-home-tag],[data-mygoods-filter],[data-cat],[data-edit-goods],[data-del-goods]," +
+      "[data-gstatus],[data-report],[data-addimg]");
+    if (navEl && !(actInCard && navEl.contains(actInCard)) && !e.target.closest(".quick")) {
+      nav(navEl.getAttribute("data-nav"));
+      return;
+    }
+    // 卡片右下 hover 快捷条上的按钮自带动作，别让它们把人带进详情页
+
+    var favEl = e.target.closest("[data-fav]");
+    if (favEl) { toggleFav(favEl.getAttribute("data-fav")); return; }
+
+    var pickEl = e.target.closest("[data-pub-pick]");
+    if (pickEl) { pickPubImage(Number(pickEl.getAttribute("data-pub-pick"))); return; }
+
+    var delEl = e.target.closest("[data-pub-del]");
+    if (delEl) {
+      var di = Number(delEl.getAttribute("data-pub-del"));
+      ui.pubImages[di] = null;
+      paintPubSlot(di);
+      return;
+    }
+
+    var cgEl = e.target.closest("[data-chat-goods]");
+    if (cgEl) { openChat(cgEl.getAttribute("data-chat-goods")); return; }
+
+    var wcEl = e.target.closest("[data-want-chat]");
+    if (wcEl) { openWantChat(wcEl.getAttribute("data-want-chat")); return; }
+
+    var sortEl = e.target.closest("[data-sort]");
+    if (sortEl) {
+      ui.homeSort = sortEl.getAttribute("data-sort");
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      viewHome();
+      return;
+    }
+
+    /* 设置页：通知开关 / 手机号可见范围只改本机偏好，立即生效并重画 */
+    var prefEl = e.target.closest("[data-pref]");
+    if (prefEl) {
+      var pk = prefEl.getAttribute("data-pref");
+      var map = { message: "notifyMessage", order: "notifyOrder", system: "notifySystem" };
+      var s0 = settingsView && settingsView.settings;
+      if (map[pk] && s0) {
+        var payload = {};
+        payload[map[pk]] = !s0[map[pk]];
+        saveSettings(payload, "通知偏好已保存");
+      }
+      return;
+    }
+    var visEl = e.target.closest("[data-vis]");
+    if (visEl) {
+      var vis = visEl.getAttribute("data-vis");
+      saveSettings({ phoneVisibility: vis }, "手机号可见范围已保存");
+      return;
+    }
+
+    /* 首页热门关键词（hero 里的「热门关键词」） */
+    var hqEl = e.target.closest("[data-home-q]");
+    if (hqEl) {
+      ui.homeQ = hqEl.getAttribute("data-home-q");
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      if (location.hash === "#/home") viewHome(); else nav("#/home");
+      return;
+    }
+
+    /* 首页标签筛选：后端 tag 参数；分类切换时清掉不属于该分类的标签 */
+    var htEl = e.target.closest("[data-home-tag]");
+    if (htEl) {
+      var tagCat = htEl.getAttribute("data-tag-cat");
+      if (tagCat) ui.homeCat = tagCat;   // 品类卡里的标签点下去，分类与标签一起生效
+      ui.homeTag = htEl.getAttribute("data-home-tag");
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      if (location.hash === "#/home") viewHome(); else nav("#/home");
+      return;
+    }
+
+    var modeEl = e.target.closest("[data-login-mode]");
+    if (modeEl) { ui.loginMode = modeEl.getAttribute("data-login-mode"); loginPage(); return; }
+
+    if (e.target.closest("[data-slot]")) {
+      // 骨架一致：加号槽还在，只是把「真机调相册」这件事说清楚
+      toast("本版未接图片上传：发布后走「待补图」，72 小时内补实物图（BR07）");
+      return;
+    }
+
+    /* 求购页：筛选与排序都在前端做（数据量小），只重画内容区 */
+    var wfEl = e.target.closest("[data-want-filter]");
+    if (wfEl) {
+      ui.wantFilter = wfEl.getAttribute("data-want-filter");
+      renderWants();
+      return;
+    }
+    var wsEl = e.target.closest("[data-want-sort]");
+    if (wsEl) {
+      ui.wantSort = wsEl.getAttribute("data-want-sort");
+      renderWants();
+      return;
+    }
+
+    /* 订单筛选：买/卖角色走后端，状态走前端过滤；只重画列表区 */
+    var orEl = e.target.closest("[data-order-role]");
+    if (orEl) {
+      ui.orderRole = orEl.getAttribute("data-order-role");
+      ui.orderStatus = "all";
+      loadMyOrders(renderToken);
+      return;
+    }
+    var osEl = e.target.closest("[data-order-status]");
+    if (osEl) {
+      ui.orderStatus = osEl.getAttribute("data-order-status");
+      loadMyOrders(renderToken);
+      return;
+    }
+
+    var catEl = e.target.closest("[data-cat]");
+    if (catEl) {
+      var nextCat = catEl.getAttribute("data-cat");
+      if (nextCat !== ui.homeCat) ui.homeTag = "";   // 换分类后旧标签多半不适用，直接清掉
+      ui.homeCat = nextCat;
+      ui.homeFocus = false;
+      ui.scrollFeed = true;
+      if (location.hash === "#/home") viewHome(); else nav("#/home");
+      return;
+    }
+
+    if (e.target.closest("[data-act='clear-q']")) { ui.homeQ = ""; ui.homeFocus = false; viewHome(); return; }
+    if (e.target.closest("[data-act='clear-filters']")) {
+      ui.homeCat = "all"; ui.homeTag = ""; ui.homeQ = ""; ui.homeSort = "latest"; ui.homeFocus = false;
+      viewHome();
+      return;
+    }
+
+    var tagEl = e.target.closest("[data-tag]");
+    if (tagEl) { ui.pubTag = tagEl.getAttribute("data-tag"); viewPublish(); return; }
+
+    var mdEl = e.target.closest("[data-mode]");
+    if (mdEl) { ui.pubMode = mdEl.getAttribute("data-mode"); viewPublish(); return; }
+
+    /* 我的发布：状态筛选（前端过滤，不重新请求） */
+    var mgEl = e.target.closest("[data-mygoods-filter]");
+    if (mgEl) {
+      ui.myGoodsFilter = mgEl.getAttribute("data-mygoods-filter");
+      loadMyGoods(renderToken);
+      return;
+    }
+
+    var emEl = e.target.closest("[data-emoji]");
+    if (emEl) {
+      var ci = document.getElementById("chat-in");
+      if (ci) { ci.value = (ci.value || "") + emEl.getAttribute("data-emoji"); ci.focus(); }
+      return;
+    }
+
+    var ordEl = e.target.closest("[data-order-act]");
+    if (ordEl) { orderAction(ordEl.getAttribute("data-order-act"), ordEl.getAttribute("data-what")); return; }
+
+    var bgOrder = e.target.closest("[data-bargain-order]");
+    if (bgOrder) { nav("#/goods/" + bgOrder.getAttribute("data-gid")); return; }
+
+    var actEl = e.target.closest("[data-act]");
+    if (actEl) { act(actEl.getAttribute("data-act"), actEl); return; }
+
+    if (e.target.closest("[data-chat-send]")) { doSend(); return; }
+  });
+
+  function isHomeQ(id) { return id === "home-q" || id === "filter-q"; }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      var p = document.getElementById("user-pop");
+      if (p) p.hidden = true;
+      var mm = document.querySelector(".modal-mask[data-closable]");
+      if (mm) mm.remove();
+    }
+    if (e.key === "Enter" && e.target && e.target.id === "chat-in") {
+      var btn = document.querySelector("[data-chat-send]");
+      if (btn) btn.click();
+    }
+    if (e.key === "Enter" && e.target && isHomeQ(e.target.id) && !e.isComposing) {
+      var el = e.target;
+      ui.homeQ = (el.value || "").trim();
+      ui.homeFocus = true;
+      ui.homeCaret = [el.selectionStart, el.selectionEnd];
+      ui.scrollFeed = true;      // 搜索是明确动作：把结果滚进视野
+      viewHome();
+    }
+  });
+
+  /* 搜索框输入时防抖触发（停 400ms 才请求，别一个字母一发）
+     桌面用 vnav 的 #home-q，移动端用筛选带里的 #filter-q，两个入口共用一份状态。
+     中文输入法组词期间不搜索：否则重排会把候选框和未上屏的拼音打断。 */
+  var qTimer = null;
+  var composing = false;
+
+  function scheduleHomeSearch(id, v, caret) {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(function () {
+      var box = document.getElementById(id);
+      if (!box || box.value !== v) return;      // 输入已经变了，丢弃这次
+      var next = (v || "").trim();
+      if (next === ui.homeQ) return;
+      ui.homeQ = next;
+      ui.homeFocus = true;
+      ui.homeCaret = caret || null;
+      viewHome();
+    }, 400);
+  }
+
+  document.addEventListener("compositionstart", function (e) {
+    if (e.target && isHomeQ(e.target.id)) composing = true;
+  });
+  document.addEventListener("compositionend", function (e) {
+    if (!e.target || !isHomeQ(e.target.id)) return;
+    composing = false;
+    var el = e.target;
+    scheduleHomeSearch(el.id, el.value, [el.selectionStart, el.selectionEnd]);
+  });
+
+  document.addEventListener("input", function (e) {
+    if (!e.target || !isHomeQ(e.target.id)) return;
+    if (composing || e.isComposing) return;
+    scheduleHomeSearch(e.target.id, e.target.value,
+      [e.target.selectionStart, e.target.selectionEnd]);
+  });
+
+  /* 发布页输入 → 草稿 ＋ 右侧预览。没这一步，换个标签重绘就把填好的字冲掉了 */
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (!t || !ui.pubDraft) return;
+    var d = ui.pubDraft;
+    if (t.id === "f-title") d.title = t.value;
+    else if (t.id === "f-price") d.price = t.value;
+    else if (t.id === "f-desc") d.desc = t.value;
+    else if (t.id === "f-pmin") d.pmin = t.value;
+    else if (t.id === "f-pmax") d.pmax = t.value;
+    else if (t.getAttribute && t.getAttribute("data-k")) d.fields[t.getAttribute("data-k")] = t.value;
+    else return;
+    paintPreview();
+  });
+
+  /* 图片选择：发布页槽位 与 个人中心补图 共用一个隐藏 input */
+  document.addEventListener("change", function (e) {
+    /* 勾上协议复选框就撤掉红字提示 */
+    if (e.target && e.target.id === "lg-agree") {
+      var m = document.getElementById("lg-agree-err");
+      if (m) m.style.display = "none";
+      return;
+    }
+    /* 换分类：专属字段要跟着变，整页重绘一次；已填的内容在 ui.pubDraft 里，会回填 */
+    if (e.target && e.target.id === "f-cat") {
+      ui.pubCat = e.target.value;
+      viewPublish();
+      return;
+    }
+    if (!e.target || e.target.id !== "pub-file") return;
+    var f = e.target.files && e.target.files[0];
+    if (!f) return;
+
+    var adding = !!ui.addPhotoFor;      // 「补图」模式：补到指定商品
+    var goodsId = ui.addPhotoFor;       // 先抓下来，别在异步回调里再读
+    /* 没点过具体槽位（比如直接往 input 里塞文件）就落到第一个空槽，别把图丢进 undefined */
+    var idx = adding ? -1
+      : (ui.pubPick == null
+        ? (function () {
+            for (var i = 0; i < ui.pubImages.length; i++) if (!ui.pubImages[i]) return i;
+            return 0;
+          })()
+        : ui.pubPick);
+    ui.pubPick = null;
+
+    if (!adding && idx >= 0) { ui.pubUploading = idx; paintPubSlot(idx); }
+
+    api.uploads(f).then(function (r) {
+      if (adding) {
+        return api.goods.addImages(goodsId, [r.url]).then(function (d) {
+          toast(d.card.status === "needPhoto" ? "图已提交，商品仍在待补图" : "补图完成，商品已回「在售」");
+          ui.addPhotoFor = null;
+          route();
+        });
+      }
+      ui.pubImages[idx] = r.url;
+      ui.pubUploading = null;
+      paintPubSlot(idx);
+      toast("图片已就绪（" + Math.max(1, Math.round(r.size / 1024)) + " KB）");
+      return null;
+    }).catch(function (e2) {
+      ui.pubUploading = null;
+      if (!adding && idx >= 0) paintPubSlot(idx);
+      ui.addPhotoFor = null;
+      fail(e2, adding ? "补图失败" : "上传失败");
+    });
+  });
+
+  function act(a, node) {
+    var id = node ? node.getAttribute("data-id") : null;
+    switch (a) {
+      case "search":
+        ui.homeFocus = true;
+        ui.scrollFeed = true;
+        nav("#/home");
+        break;
+      case "home-search": {
+        /* 点搜索按钮时以当前可见输入框为准（防抖还没落盘也照样生效） */
+        var boxes = document.querySelectorAll("#home-q, #filter-q");
+        for (var i = 0; i < boxes.length; i++) {
+          if (!boxes[i].offsetParent) continue;
+          ui.homeQ = (boxes[i].value || "").trim();
+          break;
+        }
+        ui.homeFocus = true;
+        ui.scrollFeed = true;
+        viewHome();
+        break;
+      }
+      case "user-menu": {
+        var pop = document.getElementById("user-pop");
+        if (pop) {
+          pop.hidden = !pop.hidden;
+          if (node) node.setAttribute("aria-expanded", pop.hidden ? "false" : "true");
+        }
+        break;
+      }
+      case "show-agreement": showAgreement(); break;
+      case "show-privacy": showPrivacy(); break;
+      case "show-meetmap": showMeetMap(); break;
+      case "show-report": showReport(); break;
+      case "show-contact": showContact(); break;
+      case "verify": showVerify(); break;
+      case "close-agreement": document.getElementById("agr-mask").remove(); break;
+      case "close-modal": {
+        var mask = node ? node.closest(".modal-mask") : null;
+        if (mask) mask.remove();
+        break;
+      }
+      case "delete-account": showDeleteAccount(); break;
+      case "delete-orders": {
+        var dm = node ? node.closest(".modal-mask") : null;
+        if (dm) dm.remove();
+        nav("#/me/orders");
+        break;
+      }
+      case "edit-campus": showCampus(); break;
+      case "open-feedback": showFeedback(); break;
+      case "reset-settings":
+        saveSettings({
+          notifyMessage: true, notifyOrder: true, notifySystem: true, phoneVisibility: "deal"
+        }, "已恢复默认设置");
+        break;
+      case "do-verify": doVerify(); break;
+      case "pub-submit": submitPublish(); break;
+      case "open-bargain": openBargain(); break;
+      case "chat-emoji": {
+        var row = document.getElementById("emoji-row");
+        if (row) row.hidden = !row.hidden;
+        break;
+      }
+      case "retry": route(); break;
+      case "home-more": loadMoreHome(); break;
+      case "want-pub":
+        ui.pubMode = "want";
+        ui.pubTag = "";
+        nav("#/publish");
+        break;
+      case "notices-read":
+        api.me.markNoticesRead().then(function () {
+          S.meView = null;
+          refreshBadges();
+          toast("已全部标为已读");
+          viewNotices();
+        }).catch(function (e) { fail(e, "标记失败"); });
+        break;
+      case "retry-detail": viewDetail(app.dataset.retryId); break;
+      case "fav": toggleFav(id); break;
+      case "chat": openChat(id); break;
+      case "buy": buyGoods(id); break;
+      case "goods-off": changeGoods(id, "offShelf"); break;
+      case "goods-on": changeGoods(id, "onSale"); break;
+      case "mine-share": nav("#/me/publish"); break;
+      case "logout": doLogout(); break;
+      case "stub": toast("该入口见对应底图，本版未实现"); break;
+      default: toast("该入口见对应底图，本版未实现");
+    }
+  }
+
+  function showReview(orderId) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    var stars = 5;
+    function starHtml() {
+      var out = "";
+      for (var i = 1; i <= 5; i++) {
+        out += '<button type="button" class="' + (i <= stars ? "on" : "") + '" data-star="' + i +
+          '" aria-label="' + i + ' 星">★</button>';
+      }
+      return out;
+    }
+    mask.innerHTML = '<div class="modal"><h3>评价这笔交易</h3>' +
+      '<div class="m-sub">评价会公开在对方信誉页；每笔订单每方各可评价一次。</div>' +
+      '<div class="field" data-f="star"><label>评分</label><div class="star-row">' + starHtml() + "</div>" +
+      '<div class="emsg"></div></div>' +
+      '<div class="field" data-f="rv"><label for="rv-text">评价内容（选填）</label>' +
+      '<textarea id="rv-text" maxlength="300" placeholder="交易是否顺利？描述是否属实？"></textarea>' +
+      '<div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-rv-submit>提交评价</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var st = ev.target.closest("[data-star]");
+      if (st) {
+        stars = Number(st.getAttribute("data-star")) || 5;
+        mask.querySelector(".star-row").innerHTML = starHtml();
+        return;
+      }
+      var btn = ev.target.closest("[data-rv-submit]");
+      if (!btn) return;
+      var text = (mask.querySelector("#rv-text").value || "").trim();
+      var msg = mask.querySelector(".form-msg");
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.orders.review(orderId, stars, text).then(function () {
+        mask.remove();
+        toast("评价已提交，感谢你的反馈");
+        refreshBadges();
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "提交评价";
+        msg.textContent = e.message || "提交失败，请稍后重试";
+      });
+    });
+  }
+
+  function orderAction(id, what) {
+    if (what === "去支付") {
+      // 订单已在（"待付款"），直接进收银台，不必再确认面交信息
+      api.orders.detail(id).then(function (o) { openPay(null, o); })
+        .catch(function (e) { fail(e); });
+    } else if (what === "确认收货" || what === "确认已交付") {
+      api.orders.confirm(id).then(function (o) {
+        toast(o.status === "done" ? "双方都已确认，订单完成" : "已确认，等待对方确认（" + (o.pendingHint || "") + "）");
+        refreshBadges();
+        route();
+      }).catch(function (e) { fail(e, "确认失败"); });
+    } else if (what === "取消订单") {
+      api.orders.cancel(id).then(function () {
+        toast("订单已取消，商品已回到在售");
+        refreshBadges();
+        route();
+      }).catch(function (e) { fail(e, "取消失败"); });
+    } else if (what === "去评价") {
+      showReview(id);
+    } else if (what === "联系对方") {
+      api.orders.detail(id).then(function (o) { openChat(o.goodsId); })
+        .catch(function (e) { fail(e); });
+    } else {
+      toast("该动作见对应底图，本版未实现");
+    }
+  }
+
+  function toggleFav(goodsId) {
+    if (!S.me) { nav("#/goods/" + goodsId); toast("收藏需要先登录"); return; }
+    api.me.toggleFavorite(goodsId).then(function (r) {
+      toast(r.favorited ? "已加入收藏" : "已取消收藏");
+      refreshBadges();
+      route();
+    }).catch(function (e) { fail(e, "收藏失败"); });
+  }
+
+  function openChat(goodsId) {
+    if (!S.me) { S.pending = "#/goods/" + goodsId; location.hash = "#/login"; toast("私聊需要先登录"); return; }
+    api.conversations.open(goodsId).then(function (r) {
+      ui.chatId = r.convId;
+      nav("#/chat/" + r.convId);          // 会话 id 进 hash：可直达、可刷新、可回退
+    }).catch(function (e) { fail(e, "打开会话失败"); });
+  }
+
+  function openWantChat(wantId) {
+    if (!S.me) {
+      S.pending = "#/cate";
+      location.hash = "#/login";
+      toast("私聊需要先登录");
+      return;
+    }
+    api.conversations.openWant(wantId).then(function (r) {
+      ui.chatId = r.convId;
+      nav("#/chat/" + r.convId);
+    }).catch(function (e) { fail(e, "打开会话失败"); });
+  }
+
+  function buyGoods(goodsId) {
+    if (!S.me) { S.pending = "#/goods/" + goodsId; location.hash = "#/login"; toast("下单需要先登录"); return; }
+    api.goods.detail(goodsId).then(function (d) {
+      openPay(d.card, null);
+    }).catch(function (e) { fail(e, "下单失败"); });
+  }
+
+  function changeGoods(id, status) {
+    api.goods.changeStatus(id, status).then(function (d) {
+      toast(status === "offShelf" ? "已下架" : "已重新上架");
+      refreshBadges();
+      viewDetail(id);
+    }).catch(function (e) { fail(e, "改状态失败"); });
+  }
+
+  function doLogout() {
+    api.auth.logout().then(function () {
+      S.me = null; S.meView = null; S.badges = { m: 0, n: 0 };
+      toast("已退出登录");
+      location.hash = "#/login";
+      route();
+    }).catch(function () {
+      S.me = null; S.meView = null;
+      location.hash = "#/login";
+      route();
+    });
+  }
+
+  /* ============================================================
+   * 十六、启动
+   *   进门先问服务端「我是谁」（/api/auth/me）。这一步同时也是会话是否还有效的探测：
+   *   401 就按访客渲染，而不是靠前端某个 localStorage 标记来决定显不显示登录态。
+   * ============================================================ */
+  function loadMeta() {
+    return api.categories().then(function (cs) {
+      S.categories = cs || [];
+      if (!S.categories.some(function (c) { return c.id === ui.pubCat; }) && S.categories.length) {
+        ui.pubCat = S.categories[0].id;
+      }
+    }).catch(function () { S.categories = []; });
+  }
+
+  window.addEventListener("hashchange", route);
+
+  function boot() {
+    api.auth.me()
+      .then(function (me) { S.me = me; S.bootError = null; })
+      .catch(function (e) {
+        S.me = null;
+        // 401 是正常状态（访客）；其余是后端不通，得让人知道是哪一步不对
+        S.bootError = e.isAuth ? null : e.message;
+      })
+      .then(loadMeta)
+      .then(refreshBadges)
+      .then(function () {
+        var target = location.hash || "#/home";
+        if (needLogin(target) && !S.me) {
+          S.pending = target;
+          target = "#/login";
+        }
+        if (target !== location.hash) location.hash = target;  // 交给 hashchange 渲染
+        else route();
+        if (S.bootError) toast(S.bootError);
+      });
+  }
+
+  boot();
 })();
