@@ -361,8 +361,7 @@
       }
       /* 必须精确到「这一页」：不能只比前缀——"#/messages" 也是以 "#/me" 开头，
          结果点「消息」时「消息」和「我的」同时高亮（2026-11-16 cave 报的） */
-      var h = location.hash || "#/home";
-      var on = (h === t[0] || h.indexOf(t[0] + "/") === 0) ? " on" : "";
+      var on = location.hash.indexOf(t[0]) === 0 ? " on" : "";
       var bdg = t[0] === "#/messages" && S.badges.m ? '<span class="bdg">' + S.badges.m + "</span>" : "";
       var homeReset = t[0] === "#/home" ? " data-home-reset" : "";
       return '<button class="tab' + on + '" data-nav="' + t[0] + '"' + homeReset + ">" +
@@ -3974,7 +3973,7 @@
 
   function openWantChat(wantId) {
     if (!S.me) {
-      S.pending = "#/wants";     // 求购已独立成频道：登录后回到求购页，不是分类页
+      S.pending = "#/cate";
       location.hash = "#/login";
       toast("私聊需要先登录");
       return;
@@ -4014,5 +4013,42 @@
   }
 
   /* ============================================================
-  /* 本阶段还没做的页面，路由暂不挂载 */
+   * 十六、启动
+   *   进门先问服务端「我是谁」（/api/auth/me）。这一步同时也是会话是否还有效的探测：
+   *   401 就按访客渲染，而不是靠前端某个 localStorage 标记来决定显不显示登录态。
+   * ============================================================ */
+  function loadMeta() {
+    return api.categories().then(function (cs) {
+      S.categories = cs || [];
+      if (!S.categories.some(function (c) { return c.id === ui.pubCat; }) && S.categories.length) {
+        ui.pubCat = S.categories[0].id;
+      }
+    }).catch(function () { S.categories = []; });
+  }
+
+  window.addEventListener("hashchange", route);
+
+  function boot() {
+    api.auth.me()
+      .then(function (me) { S.me = me; S.bootError = null; })
+      .catch(function (e) {
+        S.me = null;
+        // 401 是正常状态（访客）；其余是后端不通，得让人知道是哪一步不对
+        S.bootError = e.isAuth ? null : e.message;
+      })
+      .then(loadMeta)
+      .then(refreshBadges)
+      .then(function () {
+        var target = location.hash || "#/home";
+        if (needLogin(target) && !S.me) {
+          S.pending = target;
+          target = "#/login";
+        }
+        if (target !== location.hash) location.hash = target;  // 交给 hashchange 渲染
+        else route();
+        if (S.bootError) toast(S.bootError);
+      });
+  }
+
+  boot();
 })();
