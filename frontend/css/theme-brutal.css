@@ -1,0 +1,154 @@
+/* ============================================================
+ * theme-brutal.css —— 同窗集 · Neo-brutalism「纸面＋黑描边＋硬投影」
+ *
+ * 来源：cave 2026-11-15 指定的参考前端 DS-FinalProject（Vue3 版）
+ *   DS-FinalProject/frontend/src/style.css
+ *   设计特征：暖纸底 #FAF5EC＋点阵肌理、墨黑 2px 描边、4px 硬投影（无模糊）、
+ *             贴纸黄 #FFD43B、品牌绿 #00C16E、价格珊瑚红 #FF6B57、字重 800/900、
+ *             按钮可按压（hover 上浮 / active 下沉）。
+ *
+ * 为什么单独一层而不是改 app.css：
+ *   ① app.css 是青绿版的完整实现，直接改会把「想回退」这件事变难；
+ *   ② 本层只覆写「颜色 / 描边 / 投影 / 字重 / 按压反馈」，布局与信息架构不动，
+ *      换肤出问题可直接删掉 index.html 里的一行 <link> 回到青绿版。
+ *
+ * 加载顺序：必须排在 app.css 之后（同特异性下后者胜）。
+ * ============================================================ */
+
+/* ---------- 1. 设计令牌 ---------- */
+:root {
+  --primary: #00C16E;
+  --primary-600: #00A85F;
+  --primary-700: #007A46;
+  --primary-50: #D3F5E4;
+  --primary-100: #B4EDD2;
+
+  --accent: #FF6B57;
+  --accent-50: #FFE6E1;
+
+  --amber: #FFD43B;
+  --amber-50: #FFF6D6;
+  --amber-deep: #7A5B00;
+  --blue: #5B8DEF;
+  --blue-50: #D7E3FF;
+  --blue-deep: #2F55A4;
+
+  --bg: #FAF5EC;
+  --surface: #FFFFFF;
+  --sunken: #F3ECDF;
+  --border: #141414;
+  --divider: #E3DED2;
+  --rule: #E3DED2;
+  --text: #141414;
+  --text2: #5C5C54;
+  --text3: #9B9B91;
+  --disabled: #B9B3A6;
+
+  --ok: #007A46;      --ok-bg: #D3F5E4;
+  --warn: #7A5B00;    --warn-bg: #FFF3C4;
+  --danger: #D93B24;  --danger-bg: #FFDCD6;
+  --info: #2F55A4;    --info-bg: #D7E3FF;
+  --neutral: #4A4A44; --neutral-bg: #EFEADF;
+
+  --r-card: 14px;
+  --r-sm: 10px;
+  --r-lg: 16px;
+
+  /* 硬投影：不做模糊，偏移就是「纸片厚度」 */
+  --bd: 2px solid var(--text);
+  --sh-1: 3px 3px 0 var(--text);
+  --sh-card: var(--sh-1);
+  --sh-h: 5px 5px 0 var(--text);
+  --sh-pop: 6px 6px 0 var(--text);
+  --ease: .12s cubic-bezier(.2, .7, .3, 1);
+  --ease-c: .16s cubic-bezier(.2, .7, .3, 1);
+}
+
+/* ---------- 2. 纸面底 ＋ 字重 ---------- */
+body {
+  background-color: var(--bg);
+  background-image: radial-gradient(rgba(20, 20, 20, .07) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+h1, h2, h3, h4 { font-weight: 800; letter-spacing: -.02em; }
+b, strong { font-weight: 800; }
+
+/* ---------- 3. 桌面顶部双行导航 ---------- */
+.vnav {
+  background: var(--bg);
+  border-bottom: var(--bd);
+  backdrop-filter: none;
+}
+.vnav .logo-mark {
+  background: var(--amber);
+  color: var(--text);
+  border: var(--bd);
+  border-radius: 9px;
+  box-shadow: 2px 2px 0 var(--text);
+  font-weight: 900;
+}
+.vnav .logo-txt b { font-weight: 900; letter-spacing: .5px; }
+.vnav .logo-txt i { letter-spacing: .08em; }
+
+.vnav .vsearch {
+  background: var(--surface);
+  border: var(--bd);
+  border-radius: 999px;
+  box-shadow: 2px 2px 0 var(--text);
+  padding-left: 15px;
+}
+.vnav .vsearch:focus-within {
+  background: var(--surface);
+  border-color: var(--text);
+  box-shadow: 3px 3px 0 var(--primary);
+}
+.vnav .vsearch button {
+  background: var(--amber);
+  color: var(--text);
+  border: 1.5px solid var(--text);
+  border-radius: 999px;
+  font-weight: 800;
+  height: 28px;
+}
+.vnav .vsearch button:hover { background: #FFDF63; }
+
+.vnav .icon-btn {
+  border: var(--bd);
+  background: var(--surface);
+  border-radius: 10px;
+  box-shadow: 2px 2px 0 var(--text);
+  color: var(--text);
+}
+.vnav .icon-btn:hover { background: var(--amber); transform: translate(-1px, -1px); box-shadow: 3px 3px 0 var(--text); }
+.vnav .icon-btn .dot { border: 1.5px solid var(--text); background: var(--accent); }
+
+.vnav .btn-pub {
+  background: var(--primary);
+  color: #fff;
+  border: var(--bd);
+  border-radius: 11px;
+  box-shadow: var(--sh-1);
+  font-weight: 800;
+}
+.vnav .btn-pub:hover { background: var(--primary-600); transform: translate(-1px, -1px); box-shadow: var(--sh-h); }
+.vnav .btn-pub:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--text); }
+
+/* 页签行：白底贴纸片，选中变黄 */
+.vnav-tabs { gap: 6px; }
+.vnav-tabs a {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  font-weight: 700;
+  color: var(--text2);
+  padding: 5px 14px;
+}
+.vnav-tabs a:hover { background: var(--surface); border-color: var(--text); color: var(--text); }
+.vnav-tabs a.on {
+  background: var(--amber);
+  border-color: var(--text);
+  color: var(--text);
+  font-weight: 900;
+  box-shadow: 2px 2px 0 var(--text);
+}
+
+/* ---------- 4. 手机顶栏 / 底部 Tab / 发布按钮 ---------- */
