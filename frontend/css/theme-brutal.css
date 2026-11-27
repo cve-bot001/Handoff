@@ -152,3 +152,335 @@ b, strong { font-weight: 800; }
 }
 
 /* ---------- 4. 手机顶栏 / 底部 Tab / 发布按钮 ---------- */
+.topbar {
+  background: var(--bg);
+  backdrop-filter: none;
+  border-bottom: var(--bd);
+}
+.topbar .logo {
+  background: var(--amber);
+  color: var(--text);
+  border: var(--bd);
+  border-radius: 9px;
+  box-shadow: 2px 2px 0 var(--text);
+  font-weight: 900;
+}
+.topbar .brand { font-weight: 900; letter-spacing: .5px; }
+.topbar .campus {
+  background: var(--surface);
+  border: 1.5px solid var(--text);
+  font-weight: 700;
+  color: var(--text);
+}
+.topbar .tb-btn {
+  border: 1.5px solid var(--text);
+  background: var(--surface);
+  border-radius: 9px;
+  color: var(--text);
+  font-weight: 700;
+  padding: 5px 9px;
+  box-shadow: 2px 2px 0 var(--text);
+}
+.topbar .tb-btn:hover { background: var(--amber); color: var(--text); }
+
+.tabbar {
+  background: var(--surface);
+  border-top: var(--bd);
+}
+.tabbar .tab {
+  color: var(--text3);
+  font-weight: 700;
+  gap: 3px;
+}
+.tabbar .tab svg { width: 21px; height: 21px; }
+.tabbar .tab.on { color: var(--text); font-weight: 900; }
+.tabbar .tab.on svg {
+  background: var(--amber);
+  border: 1.5px solid var(--text);
+  border-radius: 9px;
+  box-shadow: 2px 2px 0 var(--text);
+  padding: 4px;
+  box-sizing: content-box;
+}
+.tabbar .fab {
+  background: var(--primary);
+  border: var(--bd);
+  box-shadow: var(--sh-1);
+  color: #fff;
+}
+.tabbar .fab:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--text); }
+.tabbar .bdg { border: 1.5px solid var(--text); background: var(--accent); }
+
+/* ---------- 5. 按钮 / 标签 / 筛选 / 表单 ---------- */
+.btn {
+  border: var(--bd);
+  border-radius: 12px;
+  font-weight: 800;
+  box-shadow: var(--sh-1);
+  color: var(--text);
+  background: var(--surface);
+}
+.btn:hover { transform: translate(-1px, -1px); box-shadow: var(--sh-h); }
+.btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--text); }
+.btn.fill { background: var(--primary); color: #fff; box-shadow: var(--sh-1); }
+.btn.fill:hover { background: var(--primary-600); }
+.btn.ghost { background: var(--surface); color: var(--text); border: var(--bd); }
+.btn.ghost:hover { background: var(--amber); color: var(--text); border-color: var(--text); }
+.btn.danger { background: var(--accent); color: #fff; }
+.btn.warm { background: var(--amber); color: var(--text); }
+.btn.sm { border-radius: 10px; }
+.btn:disabled { background: var(--sunken); color: var(--text3); border-color: var(--text3); box-shadow: none; transform: none; }
+
+.tag {
+  border: 1.5px solid var(--text);
+  border-radius: 999px;
+  font-weight: 800;
+  height: auto;
+  padding: 2px 9px;
+}
+.tag.ok { background: var(--ok-bg); color: var(--ok); }
+.tag.warn { background: var(--warn-bg); color: var(--warn); }
+.tag.danger { background: var(--danger-bg); color: var(--danger); }
+.tag.info { background: var(--info-bg); color: var(--info); }
+.tag.neutral { background: var(--neutral-bg); color: var(--neutral); }
+.tag.warm { background: var(--amber-50); color: var(--amber-deep); }
+
+.chip, .fb-chip, .wfilter .chip {
+  border: var(--bd);
+  background: var(--surface);
+  border-radius: 999px;
+  font-weight: 700;
+  color: var(--text);
+  padding: 6px 15px;
+}
+.chip:hover, .fb-chip:hover { transform: translate(-1px, -1px); box-shadow: 2px 2px 0 var(--text); }
+.chip.on, .fb-chip.on, .wfilter .chip.on {
+  background: var(--amber);
+  border-color: var(--text);
+  font-weight: 900;
+  box-shadow: 2px 2px 0 var(--text);
+  color: var(--text);
+}
+.fb-tag {
+  border: 1.5px solid var(--text);
+  background: var(--surface);
+  border-radius: 999px;
+  font-weight: 700;
+  color: var(--text);
+}
+.fb-tag.on, .fb-tag:hover { background: var(--primary-50); color: var(--text); }
+
+.sort span.on, .wsort button.on {
+  color: var(--text);
+  font-weight: 900;
+  text-decoration: underline;
+  text-decoration-color: var(--primary);
+  text-decoration-thickness: 3px;
+  text-underline-offset: 4px;
+}
+
+.subbar .chip, .seg button {
+  border: 2px solid transparent;
+  font-weight: 700;
+}
+.seg { border: var(--bd); border-radius: 999px; background: var(--surface); padding: 3px; }
+.seg button { border-radius: 999px; }
+.seg button.on {
+  background: var(--amber);
+  border-color: var(--text);
+  color: var(--text);
+  font-weight: 900;
+  box-shadow: 2px 2px 0 var(--text);
+}
+.seg button.on::after { display: none; }
+
+.field label { font-weight: 800; color: var(--text); }
+.field input, .field select, .field textarea,
+.input, select.input, textarea.input {
+  border: var(--bd);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--text);
+  transition: box-shadow var(--ease), transform var(--ease);
+}
+.field input:focus, .field select:focus, .field textarea:focus {
+  border-color: var(--text);
+  box-shadow: 3px 3px 0 var(--primary);
+  transform: translate(-1px, -1px);
+}
+.field .emsg { font-weight: 700; }
+.banner {
+  border: var(--bd);
+  border-radius: 12px;
+  box-shadow: var(--sh-1);
+  background: var(--surface);
+  font-weight: 600;
+}
+.banner.info { background: var(--info-bg); }
+.banner.warn { background: var(--warn-bg); }
+.banner.danger { background: var(--danger-bg); }
+.banner.neutral { background: var(--neutral-bg); }
+
+/* ---------- 6. 通用纸片卡片 ---------- */
+.card, .menu, .set-card, .set-group, .notice-entry,
+.want-card, .banner, .row, .conv, .seller, .user-pop, .modal, .bargain-card {
+  border: var(--bd);
+  border-radius: var(--r-card);
+  box-shadow: var(--sh-1);
+  background: var(--surface);
+}
+
+.row:hover, .menu .mi:hover { background: var(--bg); }
+.row .imgbox { border: 1.5px solid var(--text); }
+.row .t { font-weight: 800; }
+.row .meta { color: var(--text2); }
+.price { color: var(--accent); font-weight: 900; }
+.row .side .price { font-size: 17px; }
+
+.menu .mi { border-bottom: 1.5px dashed var(--divider); font-weight: 700; }
+.menu .mi:last-child { border-bottom: 0; }
+
+/* ---------- 7. 首页 hero / 分类卡 / 信任条 / 页脚 ---------- */
+.hero {
+  border: var(--bd);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--sh-1);
+  padding: 26px 26px 24px;
+  overflow: hidden;          /* 旋转的拼贴卡不要戳出圆角边框 */
+}
+.stage { padding: 0 12px; }
+.fc1 { left: 4px; transform: rotate(-3deg); }
+/* 右卡往内收一点：旋转后的外接矩形才不会被 hero 的圆角裁掉 */
+.fc3 { right: 20px; transform: rotate(2.5deg); width: 172px; }
+.hero h1 { font-weight: 900; letter-spacing: 0; line-height: 1.25; }
+/* 「半价」用马克笔高亮（参考稿的 .hl） */
+.hero h1 em {
+  font-style: normal;
+  display: inline-block;
+  padding: 0 8px;
+  background-image: linear-gradient(transparent 52%, var(--amber) 52%, var(--amber) 94%, transparent 94%);
+  transform: rotate(-1.2deg);
+}
+.hero .pill {
+  border: var(--bd);
+  background: var(--amber);
+  color: var(--text);
+  font-weight: 800;
+  box-shadow: 2px 2px 0 var(--text);
+}
+.hero-sub { font-weight: 500; color: var(--text2); }
+.hero-tags .lbl { font-weight: 800; color: var(--text); }
+.hero-tags .ht {
+  border: 1.5px solid var(--text);
+  background: var(--surface);
+  border-radius: 999px;
+  font-weight: 700;
+  color: var(--text);
+  padding: 3px 11px;
+}
+.hero-tags .ht:hover { background: var(--amber); }
+
+/* 统计做成贴纸：交替小角度，像随手贴上去的 */
+.hero-stats { gap: 10px; }
+.hero-stats > div {
+  border: var(--bd);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 2px 2px 0 var(--text);
+  padding: 8px 14px;
+  min-width: 96px;
+}
+.hero-stats > div:nth-child(odd) { transform: rotate(-1.5deg); }
+.hero-stats > div:nth-child(even) { transform: rotate(1.2deg); }
+.hero-stats > div:nth-child(3) { background: var(--primary-50); }
+.hero-stats b { font-weight: 900; color: var(--text); }
+.hero-stats span { font-weight: 700; color: var(--text2); }
+
+/* 舞台热门卡：贴纸拼贴感 */
+.fcard {
+  border: var(--bd);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--sh-1);
+  overflow: hidden;
+}
+.fc1 { transform: rotate(-1.6deg); }
+.fc3 { transform: rotate(1.8deg); }
+.fcard:hover { transform: rotate(0) translate(-2px, -2px); box-shadow: var(--sh-h); }
+.fcard .fimg { border-bottom: var(--bd); }
+.fcard .fbody h4 { font-weight: 800; }
+.fcard .fp b { color: var(--accent); font-weight: 900; }
+.fcard .badge {
+  border: 1.5px solid var(--text);
+  background: var(--amber);
+  color: var(--text);
+  font-weight: 800;
+  border-radius: 999px;
+  box-shadow: 2px 2px 0 var(--text);
+}
+
+.sec-head h2 { font-weight: 900; letter-spacing: .3px; }
+.sec-head h2::after {
+  content: "";
+  display: block;
+  width: 46px;
+  height: 4px;
+  margin-top: 6px;
+  background: var(--amber);
+  border-radius: 2px;
+}
+.sec-head p { font-weight: 500; color: var(--text2); }
+
+.vcat {
+  border: var(--bd);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--sh-1);
+  overflow: hidden;
+}
+.vcat:hover { transform: none; box-shadow: 6px 6px 0 var(--text); }
+.vcat-art { border-bottom: var(--bd); }
+.vcat-body h3 { font-weight: 900; }
+.vcat-body p { color: var(--text2); }
+.vcat-tags span {
+  border: 1.5px solid var(--text);
+  background: var(--surface);
+  border-radius: 999px;
+  font-weight: 700;
+  color: var(--text);
+}
+.vcat-tags span:hover { background: var(--amber); }
+.vcat-body h3 .go {
+  border: 1.5px solid var(--text);
+  background: var(--amber);
+  color: var(--text);
+  font-weight: 900;
+  box-shadow: 1.5px 1.5px 0 var(--text);
+}
+
+.vtrust .t {
+  border: var(--bd);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 2px 2px 0 var(--text);
+}
+.vtrust .t:nth-child(odd) { transform: rotate(-.6deg); }
+.vtrust .t:nth-child(even) { transform: rotate(.6deg); }
+.vt-ic {
+  border: 1.5px solid var(--text);
+  background: var(--amber);
+  border-radius: 10px;
+}
+.vtrust h4 { font-weight: 900; }
+.vtrust p { color: var(--text2); }
+
+.vfoot {
+  background: var(--text);
+  border-top: var(--bd);
+  color: #FAF5EC;
+}
+.vfoot nav span { color: #FAF5EC; font-weight: 700; }
+.vfoot nav span:hover { color: var(--amber); }
+
+/* ---------- 8. 商品卡 ---------- */
