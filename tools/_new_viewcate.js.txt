@@ -1,0 +1,82 @@
+  /* ---------- P04 分类浏览（只做分类；求购已独立成 P16） ----------
+     2026-11-16 重做：手机端原来是四张通栏大卡（16:9 大图 + 三段文案 + 标签云），
+     四个品类要翻一屏半，扫一眼比不出来。改成 2×2 货架格：
+     一行两格，每格「图 + 名 + 在卖几件 + 两个标签」，一屏看完全部品类。 */
+  var CATE_DESC = {
+    "CAT-BOOK": "按课程与专业找教材、笔记",
+    "CAT-DORM": "桌子、小冰箱、收纳、自行车",
+    "CAT-DIGI": "手机、平板、耳机、配件"
+  };
+
+  function viewCate() {
+    if (!S.categories.length) {
+      shell(blockLoading("正在加载分类…"), { title: "分类", search: false });
+      loadMeta().then(viewCate);
+      return;
+    }
+    paintCate();
+    if (!S.cateCounts) loadCateCounts();
+  }
+
+  /* 每个品类各取一个 total（size=1 只要计数），外加求购广场还在找的条数。
+     数量拿不到就显示「…」，宁可留白也不编数字。 */
+  function loadCateCounts() {
+    var jobs = S.categories.map(function (c) {
+      return api.goods.list({ cat: c.id, status: "onSale,reserved,needPhoto", page: 1, size: 1 })
+        .then(function (r) { return r.total; })
+        .catch(function () { return null; });
+    });
+    jobs.push(api.wants().then(function (ws) {
+      return (ws || []).filter(function (w) { return w.open; }).length;
+    }).catch(function () { return null; }));
+
+    Promise.all(jobs).then(function (ns) {
+      S.cateCounts = ns;
+      if ((location.hash || "").indexOf("#/cate") === 0) paintCate();
+    });
+  }
+
+  function paintCate() {
+    shell(catePageHtml(), { title: "分类", search: false, navTabs: true });
+  }
+
+  function catePageHtml() {
+    var n = S.cateCounts || [];
+    var wantN = n[S.categories.length];
+
+    var tiles = S.categories.map(function (c, i) {
+      var key = String(c.id).replace("CAT-", "").toLowerCase();
+      var tags = c.tags || [];
+      var head = tags.slice(0, 2);
+      var rest = tags.length - head.length;
+      return '<div class="cate-tile" data-cat="' + esc(c.id) + '">' +
+        '<div class="ct-art"><img src="/img/cats/' + esc(key) + '.jpg" alt="' + esc(c.name) + '" loading="lazy">' +
+          '<span class="ct-n">' + (n[i] == null ? "…" : n[i] + " 件在卖") + "</span></div>" +
+        '<div class="ct-body">' +
+          '<div class="ct-h"><h3>' + esc(c.name) + '</h3><span class="ct-go">→</span></div>' +
+          "<p>" + esc(CATE_DESC[c.id] || (c.name + "类目下的好物。")) + "</p>" +
+          '<div class="ct-tags">' + head.map(function (t) {
+            return '<span data-home-tag="' + esc(t) + '" data-tag-cat="' + esc(c.id) + '">' + esc(t) + "</span>";
+          }).join("") + (rest > 0 ? '<span class="more">+' + rest + "</span>" : "") + "</div>" +
+        "</div></div>";
+    }).join("");
+
+    /* 第 4 格：求购广场。它不是第四个品类（所以不配品类图），
+       但「想买却没有人在卖」确实是从这个页面长出去的一条路 */
+    var wantTile =
+      '<div class="cate-tile no-art" data-nav="#/wants">' +
+        '<div class="ct-art"><span class="ct-ico">📣</span></div>' +
+        '<div class="ct-body">' +
+          '<div class="ct-h"><h3>求购广场</h3><span class="ct-go">→</span></div>' +
+          "<p>想买的没人卖？发一条，有货的同学来聊</p>" +
+          '<div class="ct-tags"><span class="more">' +
+            (wantN == null ? "看看大家在找什么" : wantN + " 条还在等货") + "</span></div>" +
+        "</div></div>";
+
+    return '<div class="cate">' +
+      '<div class="cate-head"><h1>你想找什么</h1>' +
+        "<p>三大品类里，本校同学正在卖的都摆在架上了。</p></div>" +
+      '<div class="cate-grid">' + tiles + wantTile + "</div>" +
+      '<p class="cate-foot">没找到想要的？<a href="javascript:;" data-nav="#/wants">去求购广场发一条</a>，有货的同学会来聊。</p>' +
+    "</div>";
+  }
