@@ -361,7 +361,8 @@
       }
       /* 必须精确到「这一页」：不能只比前缀——"#/messages" 也是以 "#/me" 开头，
          结果点「消息」时「消息」和「我的」同时高亮（2026-11-16 cave 报的） */
-      var on = location.hash.indexOf(t[0]) === 0 ? " on" : "";
+      var h = location.hash || "#/home";
+      var on = (h === t[0] || h.indexOf(t[0] + "/") === 0) ? " on" : "";
       var bdg = t[0] === "#/messages" && S.badges.m ? '<span class="bdg">' + S.badges.m + "</span>" : "";
       var homeReset = t[0] === "#/home" ? " data-home-reset" : "";
       return '<button class="tab' + on + '" data-nav="' + t[0] + '"' + homeReset + ">" +
