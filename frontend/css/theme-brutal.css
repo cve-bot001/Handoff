@@ -1006,7 +1006,7 @@ b, strong { font-weight: 800; }
   background: var(--surface);
 }
 /* 整格都是点击区：hover 只长投影 + 轻微上浮，不做旋转（手指才点得准） */
-.cate-tile:hover { transform: translateY(-3px); box-shadow: 6px 6px 0 var(--text); }
+.cate-tile:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--text); }
 .cate-tile:active { transform: translate(1px, 1px); box-shadow: 2px 2px 0 var(--text); }
 .ct-art { border-bottom: var(--bd); }
 .ct-n {
