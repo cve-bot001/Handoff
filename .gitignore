@@ -1,15 +1,28 @@
-# 构建产物
+# ---------- 构建产物 ----------
 backend/target/
 *.jar
 *.war
 *.class
 
-# 运行产物
+# ---------- 运行产物 ----------
 artifacts/logs/
 backend/uploads/
 *.log
 
-# IDE
+# ---------- 过程材料（体积大，不随仓库走） ----------
+artifacts/screenshots/
+artifacts/video/
+artifacts/style-demo/
+node_modules/
+
+# ---------- IDE / 编辑器 ----------
 .idea/
 *.iml
 .vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---------- 本地私有配置（如需覆盖数据库密码） ----------
+backend/src/main/resources/application-local.yml
+.env
