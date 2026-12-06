@@ -1,0 +1,217 @@
+package edu.neusoft.tongchuangji.repository;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+@Repository
+public class GoodsRepository {
+
+    public record GoodsRow(String id, String title, String catId, String tag, BigDecimal price,
+                           String sellerId, String status, String cover, String images, int views, int asks,
+                           String description, Integer photoLeft, LocalDateTime offShelfAt,
+                           LocalDateTime createdAt) {
+    }
+
+    public record SpecRow(String fieldKey, String fieldLabel, String fieldValue, int sort) {
+    }
+
+    private static final String COLS =
+            "id,title,cat_id,tag,price,seller_id,status,cover,images,views,asks,description,photo_left,"
+                    + "off_shelf_at,created_at";
+
+    private static final RowMapper<GoodsRow> MAPPER = (rs, i) -> map(rs);
+
+    /** 排序白名单：前端传什么都只在这几种里选，规避拼接注入 */
+    private static final Map<String, String> SORTS = Map.of(
+            "latest", "created_at DESC",
+            "priceAsc", "price ASC, created_at DESC",
+            "priceDesc", "price DESC, created_at DESC",
+            "hot", "views DESC, asks DESC"
+    );
+
+    private final JdbcTemplate jdbc;
+
+    public GoodsRepository(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    private static GoodsRow map(ResultSet rs) throws SQLException {
+        int photoLeft = rs.getInt("photo_left");
+        Integer pl = rs.wasNull() ? null : photoLeft;
+        Timestamp off = rs.getTimestamp("off_shelf_at");
+        Timestamp created = rs.getTimestamp("created_at");
+        return new GoodsRow(
+                rs.getString("id"), rs.getString("title"), rs.getString("cat_id"),
+                rs.getString("tag"), rs.getBigDecimal("price"), rs.getString("seller_id"),
+                rs.getString("status"), rs.getString("cover"), rs.getString("images"),
+                rs.getInt("views"), rs.getInt("asks"), rs.getString("description"), pl,
+                off == null ? null : off.toLocalDateTime(),
+                created == null ? null : created.toLocalDateTime());
+    }
+
+    public Optional<GoodsRow> findById(String id) {
+        List<GoodsRow> rows = jdbc.query("SELECT " + COLS + " FROM goods WHERE id = ?", MAPPER, id);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public List<SpecRow> findSpecs(String goodsId) {
+        return jdbc.query("SELECT field_key,field_label,field_value,sort FROM goods_spec "
+                        + "WHERE goods_id = ? ORDER BY sort",
+                (rs, i) -> new SpecRow(rs.getString("field_key"), rs.getString("field_label"),
+                        rs.getString("field_value"), rs.getInt("sort")), goodsId);
+    }
+
+    /** 结果集：一段列表 + 总数，便于前端判断「还有没有下一页」 */
+    public record Page(List<GoodsRow> items, int total, int page, int size) {
+        public boolean hasMore() {
+            return (long) page * size < total;
+        }
+    }
+
+    /**
+     * 检索。statuses 为空表示「除已下架外全部」——下架商品不该出现在广场里，
+     * 但卖家自己的「我的发布」可以显式传 offShelf 去查。
+     */
+    public Page search(String catId, String tag, String keyword, List<String> statuses,
+                       String sellerId, String sort, int page, int size) {
+        StringBuilder where = new StringBuilder(" WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+
+        if (catId != null && !catId.isBlank()) {
+            where.append(" AND cat_id = ?");
+            args.add(catId);
+        }
+        if (tag != null && !tag.isBlank()) {
+            where.append(" AND tag = ?");
+            args.add(tag);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            where.append(" AND (title LIKE ? OR description LIKE ?)");
+            String like = "%" + keyword.trim() + "%";
+            args.add(like);
+            args.add(like);
+        }
+        if (statuses == null || statuses.isEmpty()) {
+            // 已下架不进广场；已删除（软删）连卖家自己也不该再看到
+            where.append(" AND status NOT IN ('offShelf','deleted')");
+        } else {
+            where.append(" AND status IN ("
+                    + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")");
+            args.addAll(statuses);
+        }
+        if (sellerId != null && !sellerId.isBlank()) {
+            where.append(" AND seller_id = ?");
+            args.add(sellerId);
+        }
+
+        Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM goods" + where, Integer.class, args.toArray());
+        int safePage = Math.max(1, page);
+        int safeSize = Math.min(50, Math.max(1, size));
+        String order = SORTS.getOrDefault(sort == null ? "latest" : sort, SORTS.get("latest"));
+
+        List<Object> pageArgs = new ArrayList<>(args);
+        pageArgs.add(safeSize);
+        pageArgs.add((safePage - 1) * safeSize);
+
+        List<GoodsRow> items = jdbc.query(
+                "SELECT " + COLS + " FROM goods" + where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+                MAPPER, pageArgs.toArray());
+
+        return new Page(items, total == null ? 0 : total, safePage, safeSize);
+    }
+
+    /** 发布超过 N 小时仍未补图的商品（BR07 自动下架的依据） */
+    public List<GoodsRow> findExpiredNeedPhoto(int hours) {
+        return jdbc.query("SELECT " + COLS + " FROM goods "
+                        + "WHERE status='needPhoto' AND created_at < DATE_SUB(NOW(), INTERVAL ? HOUR)",
+                MAPPER, hours);
+    }
+
+    public String nextId() {
+        Integer max = jdbc.queryForObject(
+                "SELECT COALESCE(MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)),0)+1 FROM goods", Integer.class);
+        return String.format("G%02d", max == null ? 1 : max);
+    }
+
+    public void insert(GoodsRow g) {
+        jdbc.update("""
+                INSERT INTO goods(id,title,cat_id,tag,price,seller_id,status,cover,images,views,asks,
+                                  description,photo_left,created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,0,0,?,?,NOW())
+                """, g.id(), g.title(), g.catId(), g.tag(), g.price(), g.sellerId(), g.status(),
+                g.cover(), g.images(), g.description(), g.photoLeft());
+    }
+
+    /** 覆盖写整组商品图（发布与补图都走这里；JSON 由服务层用 ObjectMapper 序列化，别手拼） */
+    public void updateImages(String id, String imagesJson) {
+        // 空串/空数组写 NULL，别在库里留 "[]"——「没传图」和「传了图」是两种状态
+        String json = (imagesJson == null || imagesJson.isBlank()
+                || "[]".equals(imagesJson.trim())) ? null : imagesJson;
+        jdbc.update("UPDATE goods SET images=? WHERE id=?", json, id);
+    }
+
+    /** 编辑商品的基本信息（分类不动：分类决定专属字段） */
+    public void updateBasic(String id, String title, String tag, BigDecimal price, String description) {
+        jdbc.update("UPDATE goods SET title=?, tag=?, price=?, description=? WHERE id=?",
+                title, tag, price, description, id);
+    }
+
+    /** 编辑时整组覆盖分类字段：先清空再按分类定义重插，避免残留旧键 */
+    public void deleteSpecs(String goodsId) {
+        jdbc.update("DELETE FROM goods_spec WHERE goods_id=?", goodsId);
+    }
+
+    /** 图被删光：回到「待补图」并重新给 72 小时（BR07），不然删了图还能挂着卖 */
+    public void toNeedPhoto(String id) {
+        jdbc.update("UPDATE goods SET status='needPhoto', photo_left=72, off_shelf_at=NULL WHERE id=?", id);
+    }
+
+    /** 补到图：回「在售」，清掉补图倒计时 */
+    public void toOnSale(String id) {
+        jdbc.update("UPDATE goods SET status='onSale', photo_left=NULL, off_shelf_at=NULL WHERE id=?", id);
+    }
+
+    public void insertSpec(String goodsId, String key, String label, String value, int sort) {
+        jdbc.update("INSERT INTO goods_spec(goods_id,field_key,field_label,field_value,sort) "
+                + "VALUES(?,?,?,?,?)", goodsId, key, label, value, sort);
+    }
+
+    /** 上下架 / 标记已售出等状态流转；同时维护下架时间（「曾下架」徽章要用） */
+    public int updateStatus(String id, String status) {
+        if ("offShelf".equals(status)) {
+            return jdbc.update("UPDATE goods SET status=?, off_shelf_at=NOW() WHERE id=?", status, id);
+        }
+        if ("onSale".equals(status)) {
+            return jdbc.update("UPDATE goods SET status=?, off_shelf_at=NULL WHERE id=?", status, id);
+        }
+        return jdbc.update("UPDATE goods SET status=? WHERE id=?", status, id);
+    }
+
+    public void incViews(String id) {
+        jdbc.update("UPDATE goods SET views=views+1 WHERE id=?", id);
+    }
+
+    public void incAsks(String id) {
+        jdbc.update("UPDATE goods SET asks=asks+1 WHERE id=?", id);
+    }
+
+    /** 一件商品同时只允许一笔「有效订单」（Q06） */
+    public boolean hasActiveOrder(String goodsId) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM orders WHERE goods_id=? AND status IN "
+                        + "('pendingPay','pendingMeet','pendingReceive')", Integer.class, goodsId);
+        return n != null && n > 0;
+    }
+}

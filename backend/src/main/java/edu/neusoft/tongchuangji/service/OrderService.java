@@ -1,0 +1,314 @@
+package edu.neusoft.tongchuangji.service;
+
+import edu.neusoft.tongchuangji.common.BizException;
+import edu.neusoft.tongchuangji.common.ErrorCodes;
+import edu.neusoft.tongchuangji.common.Fmt;
+import edu.neusoft.tongchuangji.common.Labels;
+import edu.neusoft.tongchuangji.common.PhoneMask;
+import edu.neusoft.tongchuangji.dto.OrderView;
+import edu.neusoft.tongchuangji.dto.Requests;
+import edu.neusoft.tongchuangji.repository.GoodsRepository;
+import edu.neusoft.tongchuangji.repository.MeRepository;
+import edu.neusoft.tongchuangji.repository.OrderRepository;
+import edu.neusoft.tongchuangji.repository.UserRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+
+@Service
+public class OrderService {
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    /** 演示用失败口令：支付方式传它，就一定走失败分支（Q09 保留的演示入口） */
+    public static final String METHOD_MOCK_FAIL = "mock_fail";
+
+    private final OrderRepository orders;
+    private final GoodsRepository goods;
+    private final UserRepository users;
+    private final AuthService auth;
+    private final MeRepository me;
+
+    public OrderService(OrderRepository orders, GoodsRepository goods, UserRepository users,
+                        AuthService auth, MeRepository me) {
+        this.orders = orders;
+        this.goods = goods;
+        this.users = users;
+        this.auth = auth;
+        this.me = me;
+    }
+
+    // ---------------- 下单 ----------------
+
+    @Transactional
+    public OrderView create(String userId, Requests.CreateOrder req) {
+        auth.requireVerified(userId);
+
+        GoodsRepository.GoodsRow g = goods.findById(req.goodsId())
+                .orElseThrow(() -> BizException.notFound("这件商品不在了"));
+        if (g.sellerId().equals(userId)) {
+            throw BizException.badRequest("不能买自己发布的商品");
+        }
+        if (!"onSale".equals(g.status())) {
+            throw BizException.conflict("这件商品当前是「" + Labels.goodsStatus(g.status()) + "」，不能下单");
+        }
+        // Q06：一件商品同时只允许一笔有效订单
+        if (goods.hasActiveOrder(g.id())) {
+            throw BizException.conflict("这件商品已经有一笔订单在进行中，等它结束再来吧");
+        }
+
+        String id = orders.nextId();
+        orders.insert(id, g.id(), userId, g.sellerId(), "pendingPay", g.price(), req.meetPlace().trim());
+        // 下单即锁定：商品变成「已预订」，避免别人再下第二单
+        goods.updateStatus(g.id(), "reserved");
+        // 咨询数 +1，与「有人问过」的语义对齐
+        goods.incAsks(g.id());
+
+        return detail(userId, id);
+    }
+
+    // ---------------- 模拟支付 ----------------
+
+    public record PayResult(boolean success, String message, String requestNo, OrderView order,
+                            String failReason, String hint) {
+    }
+
+    /**
+     * 模拟收银台。
+     * 成功 → 订单进入「待面交」并标记资金托管（同时双方可见联系方式，BR12）。
+     * 失败 → 订单状态原地不动，回一个请求号，用户可凭号重试（不要静默失败，也不要吞掉原因）。
+     */
+    @Transactional
+    public PayResult pay(String userId, String orderId, Requests.Pay req) {
+        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        if (!o.buyerId().equals(userId)) {
+            throw BizException.forbidden("只有买家能付款");
+        }
+        if (!"pendingPay".equals(o.status())) {
+            throw BizException.conflict("这笔订单当前是「" + Labels.orderStatus(o.status()) + "」，不需要付款");
+        }
+
+        String requestNo = "PAY" + LocalDateTime.now().format(STAMP)
+                + String.format("%04d", RANDOM.nextInt(10000));
+
+        boolean forcedFail = METHOD_MOCK_FAIL.equalsIgnoreCase(req.method());
+        // 另外留一条「自然失败」的口子：金额末两位是 99 就失败，方便演示非人为触发的失败
+        boolean tailFail = o.amount() != null
+                && o.amount().toPlainString().endsWith(".99");
+
+        if (forcedFail || tailFail) {
+            orders.recordPayFailure(orderId, requestNo);
+            String reason = forcedFail
+                    ? "支付通道返回失败（演示入口触发）"
+                    : "银行卡余额不足，请更换支付方式";
+            return new PayResult(false, "支付没有成功，订单还是待付款", requestNo,
+                    detail(userId, orderId), reason,
+                    "可以换一种方式重试；这笔订单没有被扣款");
+        }
+
+        String sellerPhone = users.findById(o.sellerId())
+                .map(UserRepository.UserRow::phone).orElse(null);
+        boolean ok = orders.paySuccess(orderId, sellerPhone);
+        if (!ok) {
+            // 期间被人改过状态（例如已取消），按冲突处理而不是假装成功
+            throw BizException.conflict("这笔订单的状态刚刚变了，请刷新后重试");
+        }
+        return new PayResult(true, "支付成功，资金已托管（模拟）", requestNo,
+                detail(userId, orderId), null,
+                "确认收货前钱不会到卖家账上；现在可以按约定时间面交了");
+    }
+
+    // ---------------- 确认收货（单方确认，不可压平） ----------------
+
+    @Transactional
+    public OrderView confirm(String userId, String orderId) {
+        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        if (!"pendingMeet".equals(o.status()) && !"pendingReceive".equals(o.status())) {
+            throw BizException.conflict("这笔订单当前是「" + Labels.orderStatus(o.status()) + "」，不能确认");
+        }
+        boolean isBuyer = o.buyerId().equals(userId);
+        if (isBuyer && o.buyerOk()) {
+            throw BizException.conflict("你已经确认过了，等对方确认就好");
+        }
+        if (!isBuyer && o.sellerOk()) {
+            throw BizException.conflict("你已经确认过了，等对方确认就好");
+        }
+
+        orders.confirmBy(orderId, isBuyer);
+
+        OrderRepository.OrderRow after = orders.findById(orderId).orElseThrow();
+        if (after.buyerOk() && after.sellerOk()) {
+            orders.finish(orderId);
+        } else if ("pendingMeet".equals(after.status())) {
+            // 一方确认了、另一方还没：进入「待收货」，把中间态显式保留下来
+            orders.updateStatusIf(orderId, "pendingMeet", "pendingReceive");
+        }
+        return detail(userId, orderId);
+    }
+
+    @Transactional
+    public OrderView cancel(String userId, String orderId, Requests.Cancel req) {
+        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        if ("done".equals(o.status()) || "canceled".equals(o.status())) {
+            throw BizException.conflict("这笔订单已经结束了");
+        }
+        String reason = req != null && req.reason() != null && !req.reason().isBlank()
+                ? req.reason().trim()
+                : (o.buyerId().equals(userId) ? "买家主动取消" : "卖家主动取消");
+        orders.cancel(orderId, reason);
+        // 商品回到在售，别让一次取消把商品永久锁死
+        goods.updateStatus(o.goodsId(), "onSale");
+        return detail(userId, orderId);
+    }
+
+    // ---------------- 评价 ----------------
+
+    /**
+     * 订单完成后互评：每方对同一笔订单最多评价一次（按 review.order_id + from_user_id 判重）。
+     * 评价会给对方加 2 分信誉、写一条流水与站内通知；不改变订单资金状态。
+     */
+    @Transactional
+    public OrderView review(String userId, String orderId, Requests.Review req) {
+        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        if (!"done".equals(o.status())) {
+            throw BizException.conflict("订单完成后才能评价");
+        }
+        if (me.hasReviewed(orderId, userId)) {
+            throw BizException.conflict("你已经评价过这笔订单了");
+        }
+        String target = o.buyerId().equals(userId) ? o.sellerId() : o.buyerId();
+        String text = req.text() == null ? "" : req.text().trim();
+        me.insertReview(orderId, target, userId, req.stars(), text);
+        me.addCredit(target, "收到评价（订单 " + orderId + "）", 2);
+        me.addReputation(target, 2);
+        me.addNotification(target, "收到一条 " + req.stars() + " 星评价（订单 " + orderId + "）"
+                + (text.isEmpty() ? "" : "：" + (text.length() > 40 ? text.substring(0, 40) + "…" : text)));
+        orders.markReviewed(orderId);
+        return toView(userId, o);
+    }
+
+    // ---------------- 查询 ----------------
+
+    public List<OrderView> list(String userId, String role) {
+        return orders.listByUser(userId, role).stream()
+                .map(o -> toView(userId, o))
+                .toList();
+    }
+
+    public OrderView detail(String userId, String orderId) {
+        return toView(userId, requireParticipant(userId, orderId));
+    }
+
+    /** 只有买卖双方能看这笔订单；猜编号也读不到别人的单子 */
+    private OrderRepository.OrderRow requireParticipant(String userId, String orderId) {
+        OrderRepository.OrderRow o = orders.findById(orderId)
+                .orElseThrow(() -> BizException.notFound("这笔订单不在了"));
+        if (!o.buyerId().equals(userId) && !o.sellerId().equals(userId)) {
+            throw BizException.forbidden("这不是你的订单");
+        }
+        return o;
+    }
+
+    private OrderView toView(String userId, OrderRepository.OrderRow o) {
+        boolean isBuyer = o.buyerId().equals(userId);
+        String role = isBuyer ? "buyer" : "seller";
+        String peerId = isBuyer ? o.sellerId() : o.buyerId();
+        UserRepository.UserRow peer = users.findById(peerId).orElse(null);
+        GoodsRepository.GoodsRow g = goods.findById(o.goodsId()).orElse(null);
+        boolean reviewedByMe = me.hasReviewed(o.id(), userId);
+
+        // BR12：只有资金托管之后，双方才互相可见完整联系方式
+        String contactPhone = null;
+        String contactHint;
+        if (peer != null) {
+            if (o.escrowed()) {
+                contactPhone = peer.phone();
+                contactHint = "资金已托管，可直接联系对方";
+            } else {
+                contactPhone = PhoneMask.mask(peer.phone());
+                contactHint = "付款托管后可见完整联系方式";
+            }
+        } else {
+            contactHint = "对方账号已注销";
+        }
+
+        List<String> hints = new ArrayList<>();
+        if ("pendingReceive".equals(o.status())) {
+            if (isBuyer && o.buyerOk() && !o.sellerOk()) {
+                hints.add("你已确认，卖家「" + (peer == null ? "对方" : peer.nickname()) + "」还没确认");
+            } else if (!isBuyer && o.sellerOk() && !o.buyerOk()) {
+                hints.add("你已确认，买家「" + (peer == null ? "对方" : peer.nickname()) + "」还没确认");
+            } else if (isBuyer && !o.buyerOk()) {
+                hints.add("等你确认收货");
+            } else if (!isBuyer && !o.sellerOk()) {
+                hints.add("等你确认已交付");
+            }
+        }
+
+        String actionPrimary = null;
+        String actionSecondary = null;
+        switch (o.status() == null ? "" : o.status()) {
+            case "pendingPay" -> {
+                if (isBuyer) {
+                    actionPrimary = "去支付";
+                    actionSecondary = "取消订单";
+                } else {
+                    actionSecondary = "取消订单";
+                }
+            }
+            case "pendingMeet" -> {
+                if (o.escrowed()) {
+                    actionPrimary = isBuyer ? "确认收货" : "确认已交付";
+                }
+                actionSecondary = "联系对方";
+            }
+            case "pendingReceive" -> {
+                boolean mineOk = isBuyer ? o.buyerOk() : o.sellerOk();
+                if (!mineOk) {
+                    actionPrimary = isBuyer ? "确认收货" : "确认已交付";
+                }
+                actionSecondary = "联系对方";
+            }
+            case "done" -> {
+                if (!reviewedByMe) {
+                    actionPrimary = "去评价";
+                }
+                actionSecondary = "联系对方";
+            }
+            default -> {
+                if ("canceled".equals(o.status())) {
+                    actionSecondary = null;
+                }
+            }
+        }
+
+        return new OrderView(
+                o.id(), o.goodsId(),
+                g == null ? "商品已删除" : g.title(),
+                g == null ? null : g.cover(),
+                o.buyerId(), o.sellerId(), role, peerId,
+                peer == null ? "已注销用户" : peer.nickname(),
+                peer == null ? "" : peer.campus(),
+                peer == null ? null : peer.reputation(),
+                o.status(), Labels.orderStatus(o.status()),
+                o.amount(), Fmt.money(o.amount()),
+                o.meetPlace(), o.buyerOk(), o.sellerOk(), o.escrowed(), reviewedByMe,
+                o.cancelReason(), contactPhone, contactHint,
+                o.paidAt() == null ? null : Fmt.full(o.paidAt()),
+                Fmt.full(o.createdAt()),
+                hints.isEmpty() ? null : String.join("；", hints),
+                actionPrimary, actionSecondary);
+    }
+
+    /** 供评测/演示：把支付失败也变成一个明确的业务码，而不是 500 */
+    public static BizException payFailed(String requestNo, String reason) {
+        return new BizException(ErrorCodes.PAY_FAILED, reason, HttpStatus.PAYMENT_REQUIRED, requestNo);
+    }
+}
