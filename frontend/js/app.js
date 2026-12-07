@@ -3974,7 +3974,7 @@
 
   function openWantChat(wantId) {
     if (!S.me) {
-      S.pending = "#/cate";
+      S.pending = "#/wants";     // 求购已独立成频道：登录后回到求购页，不是分类页
       location.hash = "#/login";
       toast("私聊需要先登录");
       return;
