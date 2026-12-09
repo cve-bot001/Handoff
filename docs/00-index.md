@@ -6,7 +6,7 @@
 
 | 文档 | 内容 | 什么时候读 |
 | --- | --- | --- |
-| [background.md](requirements/background.md) | 项目背景、三条产品铁律 | 第一次接触项目 |
+| [background.md](requirements/background.md) | 项目背景、面向谁、两条产品铁律与本期范围 | 第一次接触项目 |
 | [user-stories.md](requirements/user-stories.md) | S01—S41 用户故事与验收要点 | 想知道「为什么要这个功能」 |
 | [open-questions.md](requirements/open-questions.md) | Q01—Q05 待确认问题与结论 | 想知道哪些事**明确不做** |
 
