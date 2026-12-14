@@ -189,6 +189,15 @@ public class GoodsRepository {
     }
 
     /** 上下架 / 标记已售出等状态流转；同时维护下架时间（「曾下架」徽章要用） */
+    /**
+     * 订单超时取消时把商品放回在售。
+     * 带 status='reserved' 前置条件：如果卖家刚下架、或商品已被别的流程改过，就不要覆盖。
+     */
+    public int releaseReserved(String id) {
+        return jdbc.update("UPDATE goods SET status='onSale', off_shelf_at=NULL "
+                + "WHERE id=? AND status='reserved'", id);
+    }
+
     public int updateStatus(String id, String status) {
         if ("offShelf".equals(status)) {
             return jdbc.update("UPDATE goods SET status=?, off_shelf_at=NOW() WHERE id=?", status, id);

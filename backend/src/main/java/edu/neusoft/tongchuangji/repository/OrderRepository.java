@@ -129,4 +129,33 @@ public class OrderRepository {
     public void markReviewed(String id) {
         jdbc.update("UPDATE orders SET reviewed=1 WHERE id=?", id);
     }
+
+    /* ---------------- 超时未支付（下单后一直不付款） ---------------- */
+
+    /** 只取必要的四个字段：定时任务不需要整行 */
+    public record ExpiredOrder(String id, String goodsId, String buyerId, String sellerId) {
+    }
+
+    /** 状态为待付款、且创建时间早于 N 分钟前；一次最多取 limit 笔，避免一把锁太久 */
+    public List<ExpiredOrder> findExpiredPendingPay(int timeoutMinutes, int limit) {
+        return jdbc.query("""
+                SELECT id,goods_id,buyer_id,seller_id FROM orders
+                WHERE status='pendingPay'
+                  AND created_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)
+                ORDER BY created_at
+                LIMIT ?
+                """, (rs, i) -> new ExpiredOrder(
+                        rs.getString("id"), rs.getString("goods_id"),
+                        rs.getString("buyer_id"), rs.getString("seller_id")),
+                timeoutMinutes, limit);
+    }
+
+    /**
+     * 超时取消：WHERE 带上 pendingPay，抢不到就返回 false。
+     * 定时任务与用户操作会同时发生（刚点付款 / 刚点取消），靠影响行数判断谁先到。
+     */
+    public boolean cancelIfPendingPay(String id, String reason) {
+        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
+                + "WHERE id=? AND status='pendingPay'", reason, id) == 1;
+    }
 }

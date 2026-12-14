@@ -163,10 +163,12 @@ INSERT INTO `goods_spec` (`goods_id`,`field_key`,`field_label`,`field_value`,`so
 --   O01 待付款（去收银台）  O02 待面交·已托管  O03 卖方未确认（单方确认）
 --   O04 已完成（且已评价）  O05 U01 是卖方  O06 已取消（BR10 超时自动取消）
 -- ------------------------------------------------------------
+-- O01 是「待付款」演示单：时间必须相对 NOW()，否则会被订单超时任务当成过期单取消
+-- （app.order.pay-timeout-minutes 默认 30 分钟）
 INSERT INTO `orders`
 (`id`,`goods_id`,`buyer_id`,`seller_id`,`status`,`amount`,`meet_place`,`buyer_ok`,`seller_ok`,`escrowed`,`contact_phone`,`reviewed`,`cancel_reason`,`pay_request_no`,`paid_at`,`created_at`)
 VALUES
-('O01','G04','U01','U02','pendingPay',1180.00,'图书馆一楼大厅 · 18:30',0,0,0,NULL,0,NULL,NULL,NULL,'2026-10-12 13:40:00'),
+('O01','G04','U01','U02','pendingPay',1180.00,'图书馆一楼大厅 · 18:30',0,0,0,NULL,0,NULL,NULL,NULL,DATE_SUB(NOW(), INTERVAL 4 MINUTE)),
 ('O02','G12','U01','U02','pendingMeet',899.00,'三食堂门口 · 17:00',0,0,1,'13912342210',0,NULL,NULL,'2026-10-12 10:07:00','2026-10-12 10:05:00'),
 ('O03','G07','U01','U03','pendingReceive',260.00,'体育馆东门 · 10-11 19:00',1,0,1,'13712345531',0,NULL,NULL,'2026-10-10 09:25:00','2026-10-10 09:20:00'),
 ('O04','G02','U01','U02','done',48.00,'图书馆一楼大厅 · 10-05 17:00',1,1,1,'13912342210',1,NULL,NULL,'2026-10-05 14:05:00','2026-10-05 14:00:00'),
