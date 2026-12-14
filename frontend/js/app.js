@@ -2567,6 +2567,7 @@
             " · 对方手机 " + esc(o.contactPhone || "—")
           : o.status === "pendingReceive" ? esc(o.pendingHint || o.meetPlace || "—")
           : o.status === "canceled" ? esc(o.cancelReason || "已取消")
+          : o.status === "pendingPay" ? esc(o.meetPlace || "—") + " · 未支付会自动取消并释放商品"
           : esc(o.meetPlace || "—");
         var acts = (o.actionPrimary ? '<button class="btn sm fill" data-order-act="' + esc(o.id) + '" data-what="' +
             esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +

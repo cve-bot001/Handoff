@@ -46,6 +46,13 @@ app:
   pay:
     # 模拟支付：为了让「支付失败」可演示（Q09），订单金额的末两位等于该值时判定失败
     fail-amount-tail: "99"
+  order:
+    # 下单后多久未支付就自动取消并把商品放回在售（分钟）。
+    # 不设这个窗口的话，买家拍下不付款会把商品永久卡在「已预订」。
+    pay-timeout-minutes: 30
+    # 扫表间隔与启动后首次扫描延迟（毫秒）；测试时可传小值，例如 2000
+    expire-scan-ms: 60000
+    expire-initial-delay-ms: 30000
 
 logging:
   level:
