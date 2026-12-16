@@ -127,6 +127,7 @@
       create: function (goodsId, meetPlace) { return request("POST", "/api/orders", { goodsId: goodsId, meetPlace: meetPlace }); },
       /** 成功 → 200 的 PayResult；失败 → 402，由调用方 catch（e.isPayFail）走「失败回执 + 重试」 */
       pay: function (id, method) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/pay", { method: method }); },
+      payments: function (id) { return request("GET", "/api/orders/" + encodeURIComponent(id) + "/payments"); },
       confirm: function (id) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/confirm", {}); },
       cancel: function (id, reason) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/cancel", { reason: reason || null }); },
       review: function (id, stars, text) {

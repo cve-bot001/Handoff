@@ -184,14 +184,23 @@ INSERT INTO `goods_spec` (`goods_id`,`field_key`,`field_label`,`field_value`,`so
 -- O01 是「待付款」演示单：时间必须相对 NOW()，否则会被订单超时任务当成过期单取消
 -- （app.order.pay-timeout-minutes 默认 30 分钟）
 INSERT INTO `orders`
-(`id`,`goods_id`,`buyer_id`,`seller_id`,`status`,`amount`,`meet_place`,`buyer_ok`,`seller_ok`,`escrowed`,`contact_phone`,`reviewed`,`cancel_reason`,`pay_request_no`,`paid_at`,`created_at`)
+(`id`,`goods_id`,`buyer_id`,`seller_id`,`status`,`amount`,`meet_place`,`buyer_ok`,`seller_ok`,`escrowed`,`contact_phone`,`reviewed`,`cancel_reason`,`pay_request_no`,`pay_method`,`paid_at`,`refunded_at`,`settled_at`,`created_at`)
 VALUES
-('O01','G04','U01','U02','pendingPay',1180.00,'图书馆一楼大厅 · 18:30',0,0,0,NULL,0,NULL,NULL,NULL,DATE_SUB(NOW(), INTERVAL 4 MINUTE)),
-('O02','G12','U01','U02','pendingMeet',899.00,'三食堂门口 · 17:00',0,0,1,'13912342210',0,NULL,NULL,'2026-10-12 10:07:00','2026-10-12 10:05:00'),
-('O03','G07','U01','U03','pendingReceive',260.00,'体育馆东门 · 10-11 19:00',1,0,1,'13712345531',0,NULL,NULL,'2026-10-10 09:25:00','2026-10-10 09:20:00'),
-('O04','G02','U01','U02','done',48.00,'图书馆一楼大厅 · 10-05 17:00',1,1,1,'13912342210',1,NULL,NULL,'2026-10-05 14:05:00','2026-10-05 14:00:00'),
-('O05','G08','U05','U01','pendingMeet',18.00,'六号楼楼下 · 20:00',0,0,1,'18612347745',0,NULL,NULL,'2026-10-12 09:35:00','2026-10-12 09:30:00'),
-('O06','G15','U01','U03','canceled',0.00,'—',0,0,0,NULL,0,'超时未确认，自动取消（BR10）· 已模拟退款 ¥0',NULL,NULL,'2026-10-08 11:00:00');
+('O01','G04','U01','U02','pendingPay',1180.00,'图书馆一楼大厅 · 18:30',0,0,0,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,DATE_SUB(NOW(), INTERVAL 4 MINUTE)),
+('O02','G12','U01','U02','pendingMeet',899.00,'三食堂门口 · 17:00',0,0,1,'13912342210',0,NULL,'PAY202610121007000001','wechat','2026-10-12 10:07:00',NULL,NULL,'2026-10-12 10:05:00'),
+('O03','G07','U01','U03','pendingReceive',260.00,'体育馆东门 · 10-11 19:00',1,0,1,'13712345531',0,NULL,'PAY202610100925000002','alipay','2026-10-10 09:25:00',NULL,NULL,'2026-10-10 09:20:00'),
+('O04','G02','U01','U02','done',48.00,'图书馆一楼大厅 · 10-05 17:00',1,1,1,'13912342210',1,NULL,'PAY202610051405000003','campus','2026-10-05 14:05:00',NULL,'2026-10-05 14:20:00','2026-10-05 14:00:00'),
+('O05','G08','U05','U01','pendingMeet',18.00,'六号楼楼下 · 20:00',0,0,1,'18612347745',0,NULL,'PAY202610120935000004','wechat','2026-10-12 09:35:00',NULL,NULL,'2026-10-12 09:30:00'),
+('O06','G15','U01','U03','canceled',0.00,'—',0,0,0,NULL,0,'超时未确认，自动取消（BR10）· 已模拟退款 ¥0',NULL,NULL,NULL,NULL,NULL,'2026-10-08 11:00:00');
+-- 订单超时未支付自动取消的种子修正见上：O01 的 created_at 用 NOW() 相对时间，避免被定时任务误杀
+UPDATE `orders` SET `created_at`=DATE_SUB(NOW(), INTERVAL 4 MINUTE) WHERE `id`='O01';
+
+-- 与种子订单对应的模拟支付流水（已支付订单各一条；O04 已结算，O01/O06 未支付故无流水）
+INSERT INTO `payment` (`id`,`order_id`,`buyer_id`,`method`,`amount`,`status`,`fail_reason`,`created_at`,`paid_at`,`refunded_at`,`settled_at`) VALUES
+('PAY202610121007000001','O02','U01','wechat',899.00,'success',NULL,'2026-10-12 10:06:56','2026-10-12 10:07:00',NULL,NULL),
+('PAY202610100925000002','O03','U01','alipay',260.00,'success',NULL,'2026-10-10 09:24:56','2026-10-10 09:25:00',NULL,NULL),
+('PAY202610051405000003','O04','U01','campus',48.00,'settled',NULL,'2026-10-05 14:04:56','2026-10-05 14:05:00',NULL,'2026-10-05 14:20:00'),
+('PAY202610120935000004','O05','U05','wechat',18.00,'success',NULL,'2026-10-12 09:34:56','2026-10-12 09:35:00',NULL,NULL);
 
 -- ------------------------------------------------------------
 -- 会话与消息

@@ -81,4 +81,11 @@ public class OrderController {
                                          HttpSession session) {
         return ApiResponse.ok(orders.review(SessionUtil.currentUserId(session), id, req));
     }
+
+    /** 支付流水（模拟）：订单参与方可查，含失败回执 / 成功托管 / 退款 / 放款 */
+    @GetMapping("/{id}/payments")
+    public ApiResponse<List<edu.neusoft.tongchuangji.dto.PaymentView>> payments(@PathVariable String id,
+                                                                                 HttpSession session) {
+        return ApiResponse.ok(orders.payments(SessionUtil.currentUserId(session), id));
+    }
 }

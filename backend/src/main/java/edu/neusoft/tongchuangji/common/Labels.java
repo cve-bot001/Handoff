@@ -45,4 +45,26 @@ public final class Labels {
             default -> "";
         };
     }
+
+    /** 模拟支付方式（BR14：每一种都必须标「模拟」） */
+    public static String payMethod(String m) {
+        return switch (m == null ? "" : m) {
+            case "campus" -> "校园卡（模拟）";
+            case "wechat" -> "微信（模拟）";
+            case "alipay" -> "支付宝（模拟）";
+            case "mock_fail" -> "失败演示通道（模拟）";
+            default -> m == null ? "" : m;
+        };
+    }
+
+    /** 支付流水状态：失败 / 托管中 / 已模拟退款 / 已模拟放款 */
+    public static String payStatus(String s) {
+        return switch (s == null ? "" : s) {
+            case "failed" -> "支付失败";
+            case "success" -> "支付成功 · 托管中";
+            case "refunded" -> "已模拟退款";
+            case "settled" -> "已模拟放款给卖家";
+            default -> s == null ? "" : s;
+        };
+    }
 }

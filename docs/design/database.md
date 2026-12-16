@@ -13,7 +13,7 @@
 | `category_field` | 品类专属字段定义（如教材的「第几版」） | 6 |
 | `goods` | 商品主体，8 种状态（含 `pendingReview` 待审核）；图片只存路径 JSON；`audit_note` 记风控命中/驳回原因 | 16 |
 | `goods_spec` | 商品在分类专属字段上的取值 | 5 |
-| `orders` | 订单，买家/卖家两个外键；状态机 5 档 | 16 |
+| `orders` | 订单，买家/卖家两个外键；状态机 5 档；含支付方式、退款/放款时间 | 19 |
 | `conversation` | 会话：以商品或求购为上下文的一对一聊天 | 6 |
 | `message` | 消息（文字 / 议价卡 / 系统提示），5 分钟分组显示 | 10 |
 | `notification` | 站内通知，含未读标记 | 5 |
@@ -22,6 +22,7 @@
 | `review` | 交易完成后的互评（1—5 星 + 文字） | 7 |
 | `feedback` | 设置页的问题反馈 | 4 |
 | `report` | 举报工单：待处理/已处理/已驳回，含处置动作、理由、处置人与时间 | 12 |
+| `payment` | 模拟支付流水：每次支付尝试一条；failed/success/refunded/settled | 11 |
 | `want` | 求购需求，价区间 + 响应数 | 8 |
 
 ## 二、关系
@@ -36,6 +37,7 @@ category 1 ── n category_tag / category_field / goods
 conversation 1 ── n message   会话与消息
 users 1 ── n credit_ledger    信誉流水（加分/扣分都留痕）
 orders 1 ── n review          完成后买卖双方各评一次
+orders 1 ── n payment         每次模拟支付尝试一条流水（至多一条 success → refunded/settled）
 ```
 
 ## 三、逐表字段
@@ -142,9 +144,30 @@ orders 1 ── n review          完成后买卖双方各评一次
 | `contact_phone` | VARCHAR(20) | 托管后可见的联系方式快照（BR12） |
 | `reviewed` | TINYINT(1) | 已评价 |
 | `cancel_reason` | VARCHAR(160) | — |
-| `pay_request_no` | VARCHAR(40) | 支付请求号（失败回执用） |
-| `paid_at` | DATETIME | — |
+| `pay_request_no` | VARCHAR(40) | 最近一次支付请求号（回执号；成功时也写入） |
+| `pay_method` | VARCHAR(16) | 模拟支付方式：campus / wechat / alipay |
+| `paid_at` | DATETIME | 模拟支付成功时间 |
+| `refunded_at` | DATETIME | 模拟退款（原路退回）时间（BR15） |
+| `settled_at` | DATETIME | 模拟放款给卖家时间（双方确认完成，BR15） |
 | `created_at` | DATETIME | — |
+
+### `payment`
+
+模拟支付流水（S42 / S43、BR14 / BR15）：每次点「确认支付」无论成败都留一条回执，成功行原地流转为退款 / 放款。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | VARCHAR(32) | 支付请求号 PAY…（回执号，主键） |
+| `order_id` | VARCHAR(8) | 所属订单 |
+| `buyer_id` | VARCHAR(8) | 付款买家 |
+| `method` | VARCHAR(16) | campus / wechat / alipay / mock_fail |
+| `amount` | DECIMAL(10,2) | 模拟支付金额 |
+| `status` | VARCHAR(16) | failed / success / refunded / settled |
+| `fail_reason` | VARCHAR(200) | 失败原因（仅 failed） |
+| `created_at` | DATETIME | 尝试时间 |
+| `paid_at` | DATETIME | 支付成功时间 |
+| `refunded_at` | DATETIME | 模拟退款时间 |
+| `settled_at` | DATETIME | 模拟放款时间 |
 
 ### `conversation`
 

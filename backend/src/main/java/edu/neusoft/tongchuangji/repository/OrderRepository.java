@@ -18,12 +18,14 @@ public class OrderRepository {
     public record OrderRow(String id, String goodsId, String buyerId, String sellerId, String status,
                            BigDecimal amount, String meetPlace, boolean buyerOk, boolean sellerOk,
                            boolean escrowed, String contactPhone, boolean reviewed, String cancelReason,
-                           String payRequestNo, LocalDateTime paidAt, LocalDateTime createdAt) {
+                           String payRequestNo, String payMethod, LocalDateTime paidAt,
+                           LocalDateTime refundedAt, LocalDateTime settledAt, LocalDateTime createdAt) {
     }
 
     private static final String COLS =
             "id,goods_id,buyer_id,seller_id,status,amount,meet_place,buyer_ok,seller_ok,escrowed,"
-                    + "contact_phone,reviewed,cancel_reason,pay_request_no,paid_at,created_at";
+                    + "contact_phone,reviewed,cancel_reason,pay_request_no,pay_method,paid_at,"
+                    + "refunded_at,settled_at,created_at";
 
     private static final RowMapper<OrderRow> MAPPER = OrderRepository::map;
 
@@ -33,16 +35,18 @@ public class OrderRepository {
         this.jdbc = jdbc;
     }
 
+    private static LocalDateTime ts(ResultSet rs, String col) throws SQLException {
+        Timestamp t = rs.getTimestamp(col);
+        return t == null ? null : t.toLocalDateTime();
+    }
+
     private static OrderRow map(ResultSet rs, int i) throws SQLException {
-        Timestamp paid = rs.getTimestamp("paid_at");
-        Timestamp created = rs.getTimestamp("created_at");
         return new OrderRow(rs.getString("id"), rs.getString("goods_id"), rs.getString("buyer_id"),
                 rs.getString("seller_id"), rs.getString("status"), rs.getBigDecimal("amount"),
                 rs.getString("meet_place"), rs.getBoolean("buyer_ok"), rs.getBoolean("seller_ok"),
                 rs.getBoolean("escrowed"), rs.getString("contact_phone"), rs.getBoolean("reviewed"),
-                rs.getString("cancel_reason"), rs.getString("pay_request_no"),
-                paid == null ? null : paid.toLocalDateTime(),
-                created == null ? null : created.toLocalDateTime());
+                rs.getString("cancel_reason"), rs.getString("pay_request_no"), rs.getString("pay_method"),
+                ts(rs, "paid_at"), ts(rs, "refunded_at"), ts(rs, "settled_at"), ts(rs, "created_at"));
     }
 
     public Optional<OrderRow> findById(String id) {
@@ -96,15 +100,20 @@ public class OrderRepository {
                 newStatus, id, expectStatus) == 1;
     }
 
-    /** 支付成功：进入待面交 + 标记资金托管 + 记录托管后可见的联系方式（BR12） */
-    public boolean paySuccess(String id, String contactPhone) {
+    /**
+     * 支付成功：进入待面交 + 标记资金托管 + 记录托管后可见的联系方式（BR12），
+     * 同时记下支付方式与本次请求号。
+     * WHERE status='pendingPay' 是幂等闸门：同一订单只有第一次能改成待面交。
+     */
+    public boolean paySuccess(String id, String contactPhone, String method, String requestNo) {
         return jdbc.update("""
-                UPDATE orders SET status='pendingMeet', escrowed=1, paid_at=NOW(), contact_phone=?
+                UPDATE orders SET status='pendingMeet', escrowed=1, paid_at=NOW(),
+                       contact_phone=?, pay_method=?, pay_request_no=?
                 WHERE id=? AND status='pendingPay'
-                """, contactPhone, id) == 1;
+                """, contactPhone, method, requestNo, id) == 1;
     }
 
-    /** 支付失败：状态原地不动，只记下这次失败的请求号，便于用户凭号查（Q09 演示） */
+    /** 支付失败：状态原地不动，只记下这次失败请求号，便于用户凭号查（Q09 演示） */
     public void recordPayFailure(String id, String requestNo) {
         jdbc.update("UPDATE orders SET pay_request_no=? WHERE id=?", requestNo, id);
     }
@@ -118,12 +127,22 @@ public class OrderRepository {
         }
     }
 
-    public void finish(String id) {
-        jdbc.update("UPDATE orders SET status='done' WHERE id=?", id);
+    /** 双方都确认 → 已完成，写入模拟放款时间（BR15）。带前置状态防重复流转。 */
+    public boolean settle(String id) {
+        return jdbc.update("UPDATE orders SET status='done', settled_at=NOW() "
+                + "WHERE id=? AND status IN ('pendingMeet','pendingReceive')", id) == 1;
     }
 
-    public void cancel(String id, String reason) {
-        jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? WHERE id=?", reason, id);
+    /** 取消：只允许在「待付款 / 待面交（双方均未确认）」时取消；待收货之后不允许直接取消（S43） */
+    public boolean cancelIfOpen(String id, String reason) {
+        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
+                + "WHERE id=? AND status IN ('pendingPay','pendingMeet')", reason, id) == 1;
+    }
+
+    /** 已支付订单取消 → 记录模拟退款时间（BR15） */
+    public int markRefunded(String id) {
+        return jdbc.update("UPDATE orders SET refunded_at=NOW() "
+                + "WHERE id=? AND paid_at IS NOT NULL AND refunded_at IS NULL", id);
     }
 
     public void markReviewed(String id) {

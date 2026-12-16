@@ -1251,12 +1251,35 @@
 
   /* ============================================================
    * 八、模拟收银台（P19）
-   *   先确认面交信息 → 生成订单（待付款）→ 选通道 → 支付（可失败，失败给请求号可重试）
+   *   确认面交信息 → 生成订单（待付款）→ 选通道（初始未选，按钮不可点）
+   *   → 支付中置灰防连点 → 成功回到订单详情 / 失败给 402 回执可换方式重试
+   *   全程标注「模拟」（BR14），不接任何真实支付通道；支付记录与退款 / 放款见 P13。
    * ============================================================ */
+  var PAY_METHODS = [
+    { v: "campus", label: "校园卡（模拟）", desc: "校园卡余额 · 演示" },
+    { v: "wechat", label: "微信（模拟）", desc: "微信支付 · 演示" },
+    { v: "alipay", label: "支付宝（模拟）", desc: "支付宝 · 演示" }
+  ];
+  function payMethodLabel(v) {
+    for (var i = 0; i < PAY_METHODS.length; i++) {
+      if (PAY_METHODS[i].v === v) return PAY_METHODS[i].label;
+    }
+    return v === "mock_fail" ? "失败演示通道（模拟）" : (v || "—");
+  }
+
   function openPay(goods, order) {
     var mask = el('<div class="modal-mask"></div>');
-    var method = "campus";
-    var chosen = null;
+    var method = null;      // 初始不预选：P19 要求「未选支付方式，确认支付不可点」
+    var busy = false;
+
+    function render(html) { mask.innerHTML = '<div class="modal pay-modal">' + html + "</div>"; }
+
+    function orderSummary() {
+      return '<div class="pay-order">' + imgbox(order.goodsCover) +
+        '<div class="po-b"><b>' + esc(order.goodsTitle || ("订单 " + order.id)) + "</b>" +
+        '<span class="meta">订单号 ' + esc(order.id) + " · 面交 " + esc(order.meetPlace || "—") + "</span></div>" +
+        '<div class="po-p">' + money(order.amountText) + "<i>模拟</i></div></div>";
+    }
 
     function body() {
       if (!order) {
@@ -1267,53 +1290,71 @@
           '<button class="btn fill" style="width:100%" data-go="create">生成订单并去支付</button>' +
           '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">取消</button></div>';
       }
-      return "<h3>模拟收银台</h3>" +
-        '<div class="m-sub">金额 <b class="price" style="font-size:18px">' + money(order.amountText) +
-        "</b>（模拟 · 不发生真实扣款，BR14）</div>" +
-        ["校园卡模拟通道", "微信（模拟）", "支付宝（模拟）"].map(function (p, i) {
-          var v = ["campus", "wechat", "alipay"][i];
-          return '<div class="pay-opt' + (method === v ? " on" : "") + '" data-pay="' + v + '"><span class="radio"></span>' + p + "</div>";
-        }).join("") +
-        '<button class="btn fill" style="width:100%;margin-top:8px" data-go="pay">确认支付</button>' +
+      if (order.status !== "pendingPay") {
+        var paid = order.status === "pendingMeet" || order.status === "pendingReceive" || order.status === "done";
+        return "<h3>模拟收银台</h3>" + orderSummary() +
+          '<div class="pay-result"><div class="big">' + (paid ? "✅" : "⚠️") + "</div>" +
+          '<div class="t">' + (paid ? "该订单已支付" : "该订单已取消") + "</div>" +
+          '<div class="s">' + (paid ? "资金已进入托管（模拟），无需重复付款" : "订单已结束，无法继续支付") + "</div></div>" +
+          '<button class="btn fill" style="width:100%;margin-top:16px" data-go="close">回到订单详情</button>';
+      }
+      var opts = PAY_METHODS.map(function (m) {
+        return '<div class="pay-opt' + (method === m.v ? " on" : "") + '" data-pay="' + m.v + '">' +
+          '<span class="radio"></span><span class="po-name">' + m.label + "</span>" +
+          '<span class="po-desc">' + m.desc + "</span></div>";
+      }).join("");
+      return "<h3>模拟收银台</h3>" + orderSummary() +
+        '<div class="m-sub">应付金额 <b class="price" style="font-size:18px">' + money(order.amountText) +
+        '</b> · <span class="sim-tag">模拟</span>（不发生真实扣款，BR14）</div>' +
+        '<div class="pay-opts">' + opts + "</div>" +
+        '<div class="pay-note">支付后资金进入平台托管（模拟），买卖双方都确认后才会结算给卖家；在此之前取消会原路退回（模拟退款）。</div>' +
+        '<div class="pay-disc">本平台为课程演示环境，不接入任何真实支付通道。</div>' +
+        '<button class="btn fill" style="width:100%;margin-top:8px" data-go="pay"' + (method ? "" : " disabled") + ">确认支付</button>" +
         '<div style="text-align:center;margin-top:12px"><a href="javascript:;" data-go="pay-fail">模拟支付失败（演示用，Q09）</a></div>' +
         '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>';
     }
-    function render(html) { mask.innerHTML = '<div class="modal">' + html + "</div>"; }
 
     function paying(text) {
       render('<div class="pay-result"><div class="big">⏳</div><div class="t">' + text + "</div>" +
-        '<div class="s">正在请求模拟通道，请稍候</div></div>');
+        '<div class="s">正在请求模拟通道，请稍候（不要重复点击）</div></div>');
     }
     function ok(r) {
+      var ml = r.methodLabel || payMethodLabel(r.method || method);
+      if (r.order) order = r.order;
       render('<div class="pay-result"><div class="big">✅</div><div class="t">模拟支付成功</div>' +
-        '<div class="s">' + esc(r.requestNo || order.id) + " · " + money(order.amountText) +
-        " 已托管（模拟）<br>面交双方确认后才会划转给卖家（BR09/BR15）</div></div>" +
-        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="close">查看订单</button>');
+        '<div class="s">' + esc(r.requestNo || order.id) + " · " + esc(ml) + " · " + money(order.amountText) +
+        " 已托管（模拟）<br>面交双方确认后才会划转给卖家（BR15）</div></div>" +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="close">回到订单详情</button>');
     }
     function bad(r) {
+      if (r && r.order) order = r.order;
       // 失败是有回执的失败：请求号 + 原因 + 出路，而不是一句「操作失败」（Q09）
       render('<div class="pay-result"><div class="big">⚠️</div><div class="t">模拟支付失败</div>' +
-        '<div class="s">订单没有创建失败，资金未变动，可以直接重试</div></div>' +
+        '<div class="s">订单仍为待付款，资金未变动，可以换一种支付方式重试</div></div>' +
         '<div class="err-detail">错误码 402 PAY_FAILED ｜ 请求号 ' + esc(r.requestNo || "—") + "<br>" +
         esc(r.failReason || "支付通道返回失败") + "<br>" + esc(r.hint || "") + "</div>" +
-        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="pay">重试</button>' +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="retry">重新选择支付方式</button>' +
         '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>');
     }
     function netFail(msg) {
       render('<div class="pay-result"><div class="big">⚠️</div><div class="t">支付没有完成</div>' +
         '<div class="s">' + esc(msg) + "</div></div>" +
-        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="pay">重试</button>' +
+        '<button class="btn fill" style="width:100%;margin-top:16px" data-go="retry">返回重试</button>' +
         '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>');
     }
 
     function createOrder() {
+      if (busy) return;
       var meet = (document.getElementById("pay-meet").value || "").trim();
       if (!meet) { toast("请填面交地点与时间"); return; }
+      busy = true;
       paying("正在生成订单…");
       api.orders.create(goods.id, meet).then(function (o) {
         order = o;
+        busy = false;
         render(body());
       }).catch(function (e) {
+        busy = false;
         // 409 = 已有在途订单 / 商品状态不允许；把后端那句话原样说清楚
         render('<div class="pay-result"><div class="big">⚠️</div><div class="t">无法下单</div>' +
           '<div class="s">' + esc(e.message) + "</div></div>" +
@@ -1322,14 +1363,23 @@
     }
 
     function doPay(forceFail) {
-      paying("支付中…");
-      api.orders.pay(order.id, forceFail ? "mock_fail" : method).then(function (r) {
-        ok(r);
-        refreshBadges();
-      }).catch(function (e) {
-        if (e.isPayFail && e.data) bad(e.data);
-        else netFail(e.message);
-      });
+      if (busy) return;
+      if (!forceFail && !method) { toast("请先选择一种支付方式"); return; }
+      var chosen = forceFail ? "mock_fail" : method;
+      busy = true;
+      paying(forceFail ? "演示失败通道…" : "正在支付…");
+      // P19：模拟支付中约 1.5s，期间按钮置灰/不可再点，防止重复提交
+      setTimeout(function () {
+        api.orders.pay(order.id, chosen).then(function (r) {
+          busy = false;
+          ok(r);
+          refreshBadges();
+        }).catch(function (e) {
+          busy = false;
+          if (e.isPayFail && e.data) bad(e.data);
+          else netFail(e.message);
+        });
+      }, 1100);
     }
 
     render(body());
@@ -1337,17 +1387,25 @@
 
     mask.addEventListener("click", function (ev) {
       var opt = ev.target.closest("[data-pay]");
-      if (opt) { method = opt.getAttribute("data-pay"); render(body()); return; }
+      if (opt) {
+        if (busy) return;
+        method = opt.getAttribute("data-pay");
+        render(body());
+        return;
+      }
       var go = ev.target.closest("[data-go]");
       if (go) {
+        if (go.disabled) return;
         var a = go.getAttribute("data-go");
         if (a === "create") createOrder();
         else if (a === "pay") doPay(false);
         else if (a === "pay-fail") doPay(true);
+        else if (a === "retry") { method = null; render(body()); }
         else if (a === "close") { mask.remove(); nav("#/order/" + order.id); }
         return;
       }
       if (ev.target.closest("[data-x]")) {
+        if (busy) return;
         mask.remove();
         refreshBadges();
         route();
@@ -2596,8 +2654,10 @@
           ? esc(o.meetPlace || "—") + " · " + (o.escrowed ? "资金已托管（模拟）" : "未托管") +
             " · 对方手机 " + esc(o.contactPhone || "—")
           : o.status === "pendingReceive" ? esc(o.pendingHint || o.meetPlace || "—")
-          : o.status === "canceled" ? esc(o.cancelReason || "已取消")
+          : o.status === "canceled" ? esc(o.cancelReason || "已取消") +
+            (o.refunded ? " · 已模拟退款" : (o.paidAt ? "" : " · 未支付，无需退款"))
           : o.status === "pendingPay" ? esc(o.meetPlace || "—") + " · 未支付会自动取消并释放商品"
+          : o.status === "done" && o.settledAt ? esc(o.meetPlace || "—") + " · 已模拟放款"
           : esc(o.meetPlace || "—");
         var acts = (o.actionPrimary ? '<button class="btn sm fill" data-order-act="' + esc(o.id) + '" data-what="' +
             esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
@@ -3124,34 +3184,99 @@
     var token = ++renderToken;
     shell(blockLoading("正在打开订单…"), { title: "订单详情", noTab: true, search: false });
 
-    api.orders.detail(id).then(function (o) {
+    Promise.all([
+      api.orders.detail(id),
+      api.orders.payments(id).catch(function () { return []; })
+    ]).then(function (res) {
       if (token !== renderToken) return;
+      var o = res[0];
+      var payList = res[1] || [];
 
       var steps = [["pendingPay", "待付款"], ["pendingMeet", "待面交"], ["pendingReceive", "待收货"], ["done", "已完成"]];
       var cancelled = o.status === "canceled";
       var idx = steps.map(function (s) { return s[0]; }).indexOf(o.status);
-      var flow = cancelled
-        ? '<div class="banner neutral"><span>·</span><span><b>已取消</b>' + esc(o.cancelReason || "") +
-          " · 已模拟退款（BR14）</span></div>"
-        : '<div class="subbar" style="margin-bottom:12px">' + steps.map(function (s, i) {
-            var cls = i < idx ? "chip" : (i === idx ? "chip on" : "chip");
-            var mark = i < idx ? "✓ " : (i === idx ? "● " : "");
-            return '<span class="' + cls + '">' + mark + s[1] + "</span>";
-          }).join("") + "</div>";
+      var flow;
+      if (cancelled) {
+        var refundNote = o.refunded
+          ? "已模拟退款 " + money(o.amountText) + " 原路退回买家（模拟退款）"
+          : (o.paidAt ? "模拟退款处理中（BR15）" : "订单未支付，未产生资金变动");
+        flow = '<div class="banner neutral"><span>·</span><span><b>已取消</b> ' + esc(o.cancelReason || "") +
+          " · " + refundNote + "</span></div>";
+      } else {
+        flow = '<div class="subbar" style="margin-bottom:12px">' + steps.map(function (s, i) {
+          var cls = i < idx ? "chip" : (i === idx ? "chip on" : "chip");
+          var mark = i < idx ? "✓ " : (i === idx ? "● " : "");
+          return '<span class="' + cls + '">' + mark + s[1] + "</span>";
+        }).join("") + "</div>";
+      }
+
+      var fundText = o.refunded
+        ? "已原路退回买家（模拟退款）"
+        : (o.settledAt ? "已模拟放款给卖家（模拟放款）"
+          : (o.escrowed ? "资金已托管（模拟）· 双方确认后结算给卖家" : "尚未支付 / 尚未托管（模拟）"));
 
       var contact = '<div class="card" style="padding:12px 14px;margin-bottom:12px">' +
         '<div class="meta">面交：' + esc(o.meetPlace || "—") + "</div>" +
         '<div class="meta">对方：' + esc(o.peerName) + "（" + esc(o.peerCampus || "") + "）" +
         repBadge({ reputation: o.peerReputation, level: "" }) + "</div>" +
         '<div class="meta">联系方式：<b>' + esc(o.contactPhone || "—") + "</b> · " + esc(o.contactHint || "") + "</div>" +
+        '<div class="meta">支付方式：' + esc(o.payMethodLabel || "未支付（模拟收银台选择）") +
+          (o.payRequestNo ? " · 回执号 " + esc(o.payRequestNo) : "") + "</div>" +
+        '<div class="meta">托管状态：<b>' + esc(fundText) + "</b></div>" +
         (o.paidAt ? '<div class="meta">付款时间：' + esc(o.paidAt) + "</div>" : "") +
+        (o.refundedAt ? '<div class="meta">模拟退款时间：' + esc(o.refundedAt) + "</div>" : "") +
+        (o.settledAt ? '<div class="meta">模拟放款时间：' + esc(o.settledAt) + "</div>" : "") +
         "</div>";
 
+      var canCancel = (o.status === "pendingPay" || o.status === "pendingMeet") && o.actionSecondary !== "取消订单";
       var ops = (o.actionPrimary ? '<button class="btn fill" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
         (o.actionSecondary ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "") +
+        (canCancel ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="取消订单">取消订单</button>' : "") +
         '<button class="tb-btn" data-report="order" data-rid="' + esc(o.id) + '">举报</button>';
+
+      var banner;
+      if (o.refunded) {
+        banner = '<div class="banner neutral"><span>·</span><span>订单已取消，模拟资金 ' + money(o.amountText) +
+          " 已原路退回买家（模拟退款，BR15）。</span></div>";
+      } else if (o.settledAt) {
+        banner = '<div class="banner info"><span>·</span><span>双方已确认完成，托管资金已模拟放款给卖家（BR15）。</span></div>';
+      } else if (o.escrowed) {
+        banner = '<div class="banner info"><span>·</span><span>资金由平台托管（模拟），双方确认完成后才会结算给卖家（BR15）。</span></div>';
+      } else {
+        banner = '<div class="banner info"><span>·</span><span>订单尚未支付，金额为模拟资金（BR14），不产生真实扣款。</span></div>';
+      }
+
+      var track = '<div class="sect">订单轨迹</div><div class="rows">' +
+        '<div class="row"><div class="body"><div class="t" style="font-weight:400">下单</div>' +
+        '<div class="meta">' + esc(o.createdAt) + " · " + (o.role === "buyer" ? "你买入" : "你卖出") + "</div></div></div>" +
+        (o.paidAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">模拟支付成功，资金已托管</div>' +
+          '<div class="meta">' + esc(o.paidAt) + (o.payMethodLabel ? " · " + esc(o.payMethodLabel) : "") +
+          (o.payRequestNo ? " · 回执号 " + esc(o.payRequestNo) : "") + "</div></div></div>" : "") +
+        (o.refundedAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">订单取消，模拟资金原路退回买家</div>' +
+          '<div class="meta">' + esc(o.refundedAt) + " · 模拟退款 " + money(o.amountText) + "</div></div></div>" : "") +
+        '<div class="row"><div class="body"><div class="t" style="font-weight:400">买方确认：' +
+        (o.buyerOk ? "已确认" : "未确认") + " ｜ 卖方确认：" + (o.sellerOk ? "已确认" : "未确认") + "</div>" +
+        '<div class="meta">单方确认不等于完成 —— 两边都确认才转为已完成</div></div></div>' +
+        (o.settledAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">双方确认完成，模拟放款给卖家</div>' +
+          '<div class="meta">' + esc(o.settledAt) + " · 模拟放款 " + money(o.amountText) + "（BR15）</div></div></div>" : "") +
+        (cancelled ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">订单已取消</div>' +
+          '<div class="meta">' + esc(o.cancelReason || "") + "</div></div></div>" : "") +
+        "</div>";
+
+      var payRows = payList.length
+        ? payList.map(function (p) {
+            var at = p.status === "failed" ? p.createdAt
+              : p.status === "refunded" ? (p.refundedAt || p.createdAt)
+              : p.status === "settled" ? (p.settledAt || p.createdAt)
+              : (p.paidAt || p.createdAt);
+            return '<div class="row"><div class="body"><div class="t" style="font-weight:400">' +
+              esc(p.methodLabel || p.method) + " · " + money(p.amountText) + " · " + esc(p.statusLabel || p.status) + "</div>" +
+              '<div class="meta">' + esc(at || "") + " · 回执号 " + esc(p.id) +
+              (p.failReason ? " · 原因：" + esc(p.failReason) : "") + "</div></div></div>";
+          }).join("")
+        : '<div class="row"><div class="body"><div class="meta">还没有支付记录 —— 待付款订单点「去支付」后会在这里留下回执。</div></div></div>';
 
       shell(
         '<div class="card" style="padding:14px;margin-bottom:12px">' +
@@ -3160,18 +3285,10 @@
         '<div class="d-title" data-nav="#/goods/' + esc(o.goodsId) + '" style="cursor:pointer">' + esc(o.goodsTitle) + "</div>" +
         '<div class="meta">订单号 ' + esc(o.id) + " · " + esc(o.createdAt) + "</div>" +
         '<div class="hint" style="margin-top:8px">金额为模拟资金（BR14）：不产生真实扣款，双方确认后才视为完成。</div></div>' +
-        flow + contact +
-        '<div class="banner info"><span>·</span><span>资金由平台托管（模拟），确认收货后才会打给卖家（BR15）。</span></div>' +
+        flow + contact + banner +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + ops + "</div>" +
-        '<div class="sect">订单轨迹</div><div class="rows">' +
-        '<div class="row"><div class="body"><div class="t" style="font-weight:400">下单</div>' +
-        '<div class="meta">' + esc(o.createdAt) + " · " + (o.role === "buyer" ? "你买入" : "你卖出") + "</div></div></div>" +
-        (o.paidAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">模拟支付成功，资金已托管</div>' +
-          '<div class="meta">' + esc(o.paidAt) + "</div></div></div>" : "") +
-        '<div class="row"><div class="body"><div class="t" style="font-weight:400">买方确认：' +
-        (o.buyerOk ? "已确认" : "未确认") + " ｜ 卖方确认：" + (o.sellerOk ? "已确认" : "未确认") + "</div>" +
-        '<div class="meta">单方确认不等于完成 —— 两边都确认才转为已完成</div></div></div>' +
-        "</div>",
+        track +
+        '<div class="sect">支付记录（模拟）</div><div class="rows">' + payRows + "</div>",
         { title: "订单详情", noTab: true, search: false, back: "#/me" });
     }).catch(function (e) {
       if (token !== renderToken) return;
@@ -4522,8 +4639,9 @@
         route();
       }).catch(function (e) { fail(e, "确认失败"); });
     } else if (what === "取消订单") {
-      api.orders.cancel(id).then(function () {
-        toast("订单已取消，商品已回到在售");
+      api.orders.cancel(id).then(function (o) {
+        toast(o && o.refunded ? "订单已取消，模拟资金已原路退回（模拟退款）"
+          : "订单已取消，商品已回到在售");
         refreshBadges();
         route();
       }).catch(function (e) { fail(e, "取消失败"); });
