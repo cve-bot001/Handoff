@@ -6,20 +6,25 @@ import edu.neusoft.tongchuangji.common.Fmt;
 import edu.neusoft.tongchuangji.common.Labels;
 import edu.neusoft.tongchuangji.common.PhoneMask;
 import edu.neusoft.tongchuangji.dto.OrderView;
+import edu.neusoft.tongchuangji.dto.PaymentView;
 import edu.neusoft.tongchuangji.dto.Requests;
 import edu.neusoft.tongchuangji.repository.GoodsRepository;
 import edu.neusoft.tongchuangji.repository.MeRepository;
 import edu.neusoft.tongchuangji.repository.OrderRepository;
+import edu.neusoft.tongchuangji.repository.PaymentRepository;
 import edu.neusoft.tongchuangji.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 @Service
 public class OrderService {
@@ -31,15 +36,21 @@ public class OrderService {
     public static final String METHOD_MOCK_FAIL = "mock_fail";
 
     private final OrderRepository orders;
+    private final PaymentRepository payments;
     private final GoodsRepository goods;
     private final UserRepository users;
     private final AuthService auth;
     private final MeRepository me;
     private final RiskControl risk;
 
-    public OrderService(OrderRepository orders, GoodsRepository goods, UserRepository users,
-                        AuthService auth, MeRepository me, RiskControl risk) {
+    /** 支付窗口（分钟），与 OrderExpiryJob 共用同一个配置；超过后不允许再付款 */
+    @Value("${app.order.pay-timeout-minutes:30}")
+    private int payTimeoutMinutes;
+
+    public OrderService(OrderRepository orders, PaymentRepository payments, GoodsRepository goods,
+                        UserRepository users, AuthService auth, MeRepository me, RiskControl risk) {
         this.orders = orders;
+        this.payments = payments;
         this.goods = goods;
         this.users = users;
         this.auth = auth;
@@ -79,13 +90,23 @@ public class OrderService {
     // ---------------- 模拟支付 ----------------
 
     public record PayResult(boolean success, String message, String requestNo, OrderView order,
-                            String failReason, String hint) {
+                            String failReason, String hint, String method, String methodLabel) {
+    }
+
+    /** 只接受收银台上的三种模拟通道 + Q09 的失败演示入口 */
+    private static String normalizeMethod(String raw) {
+        String m = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT);
+        return switch (m) {
+            case "campus", "wechat", "alipay", "mock_fail" -> m;
+            default -> null;
+        };
     }
 
     /**
-     * 模拟收银台。
-     * 成功 → 订单进入「待面交」并标记资金托管（同时双方可见联系方式，BR12）。
-     * 失败 → 订单状态原地不动，回一个请求号，用户可凭号重试（不要静默失败，也不要吞掉原因）。
+     * 模拟收银台（P19 / S42 / BR14 / BR15）。
+     * 成功 → 订单进入「待面交」并标记资金托管（同时双方可见联系方式，BR12），并写入一条成功支付流水。
+     * 失败 → 订单状态原地不动，写入一条失败流水并回一个请求号，用户可换方式重试。
+     * 同一订单只能有一条成功流水：由 paySuccess 的 WHERE status='pendingPay' 兜底。
      */
     @Transactional
     public PayResult pay(String userId, String orderId, Requests.Pay req) {
@@ -96,35 +117,49 @@ public class OrderService {
         if (!"pendingPay".equals(o.status())) {
             throw BizException.conflict("这笔订单当前是「" + Labels.orderStatus(o.status()) + "」，不需要付款");
         }
+        if (o.createdAt() != null && o.createdAt().plusMinutes(payTimeoutMinutes).isBefore(LocalDateTime.now())) {
+            throw BizException.conflict("这笔订单已超过 " + payTimeoutMinutes + " 分钟支付时限，请重新下单");
+        }
+        String method = normalizeMethod(req.method());
+        if (method == null) {
+            throw BizException.badRequest("请选择有效的支付方式（校园卡 / 微信 / 支付宝）");
+        }
 
         String requestNo = "PAY" + LocalDateTime.now().format(STAMP)
                 + String.format("%04d", RANDOM.nextInt(10000));
+        BigDecimal amount = o.amount() == null ? BigDecimal.ZERO : o.amount();
 
-        boolean forcedFail = METHOD_MOCK_FAIL.equalsIgnoreCase(req.method());
+        boolean forcedFail = METHOD_MOCK_FAIL.equals(method);
         // 另外留一条「自然失败」的口子：金额末两位是 99 就失败，方便演示非人为触发的失败
         boolean tailFail = o.amount() != null
                 && o.amount().toPlainString().endsWith(".99");
 
         if (forcedFail || tailFail) {
-            orders.recordPayFailure(orderId, requestNo);
             String reason = forcedFail
                     ? "支付通道返回失败（演示入口触发）"
                     : "银行卡余额不足，请更换支付方式";
+            payments.insertFailed(requestNo, orderId, userId, method, amount, reason);
+            orders.recordPayFailure(orderId, requestNo);
             return new PayResult(false, "支付没有成功，订单还是待付款", requestNo,
                     detail(userId, orderId), reason,
-                    "可以换一种方式重试；这笔订单没有被扣款");
+                    "可以换一种方式重试；这笔订单没有被扣款", method, Labels.payMethod(method));
         }
 
         String sellerPhone = users.findById(o.sellerId())
                 .map(UserRepository.UserRow::phone).orElse(null);
-        boolean ok = orders.paySuccess(orderId, sellerPhone);
+        boolean ok = orders.paySuccess(orderId, sellerPhone, method, requestNo);
         if (!ok) {
-            // 期间被人改过状态（例如已取消），按冲突处理而不是假装成功
+            // 期间被人改过状态（例如已取消 / 并发重复提交），按冲突处理而不是假装成功
             throw BizException.conflict("这笔订单的状态刚刚变了，请刷新后重试");
         }
+        payments.insertSuccess(requestNo, orderId, userId, method, amount);
+        me.addNotification(o.buyerId(), "订单 " + orderId + " 模拟支付成功，资金已托管（"
+                + Fmt.money(amount) + "）；请按约定时间地点面交。");
+        me.addNotification(o.sellerId(), "买家已支付订单 " + orderId + "（模拟托管 "
+                + Fmt.money(amount) + "），请按约定时间地点面交。");
         return new PayResult(true, "支付成功，资金已托管（模拟）", requestNo,
                 detail(userId, orderId), null,
-                "确认收货前钱不会到卖家账上；现在可以按约定时间面交了");
+                "确认收货前钱不会到卖家账上；现在可以按约定时间面交了", method, Labels.payMethod(method));
     }
 
     // ---------------- 确认收货（单方确认，不可压平） ----------------
@@ -147,7 +182,13 @@ public class OrderService {
 
         OrderRepository.OrderRow after = orders.findById(orderId).orElseThrow();
         if (after.buyerOk() && after.sellerOk()) {
-            orders.finish(orderId);
+            if (orders.settle(orderId)) {
+                // BR15：双方确认完成才把托管资金模拟放款给卖家
+                payments.markSettled(orderId);
+                me.addNotification(o.sellerId(), "订单 " + orderId + " 已完成，模拟资金 "
+                        + Fmt.money(o.amount()) + " 已结算给卖家（模拟放款）。");
+                me.addNotification(o.buyerId(), "订单 " + orderId + " 已完成，托管资金已模拟放款给卖家。");
+            }
         } else if ("pendingMeet".equals(after.status())) {
             // 一方确认了、另一方还没：进入「待收货」，把中间态显式保留下来
             orders.updateStatusIf(orderId, "pendingMeet", "pendingReceive");
@@ -155,18 +196,44 @@ public class OrderService {
         return detail(userId, orderId);
     }
 
+    /**
+     * 取消订单（S43 / BR15 / P13）。
+     *  - 待付款 / 待面交（双方均未确认）可以取消；待收货（一方已确认）之后不允许直接取消，转纠纷（V2）；
+     *  - 已支付订单取消 → 模拟资金原路退回买家，支付流水转 refunded，商品释放回在售；
+     *  - 未支付订单取消 → 无退款发生，支付流水也不该有退款记录。
+     */
     @Transactional
     public OrderView cancel(String userId, String orderId, Requests.Cancel req) {
         OrderRepository.OrderRow o = requireParticipant(userId, orderId);
         if ("done".equals(o.status()) || "canceled".equals(o.status())) {
             throw BizException.conflict("这笔订单已经结束了");
         }
+        if ("pendingReceive".equals(o.status()) || o.buyerOk() || o.sellerOk()) {
+            throw BizException.conflict("已有一方确认交付，订单不能直接取消；如需申诉请走举报或联系平台介入（纠纷流程 V2）");
+        }
         String reason = req != null && req.reason() != null && !req.reason().isBlank()
                 ? req.reason().trim()
                 : (o.buyerId().equals(userId) ? "买家主动取消" : "卖家主动取消");
-        orders.cancel(orderId, reason);
-        // 商品回到在售，别让一次取消把商品永久锁死
-        goods.updateStatus(o.goodsId(), "onSale");
+
+        boolean canceled = orders.cancelIfOpen(orderId, reason);
+        if (!canceled) {
+            throw BizException.conflict("这笔订单的状态刚刚变了，请刷新后重试");
+        }
+        boolean paid = o.paidAt() != null;
+        if (paid) {
+            orders.markRefunded(orderId);
+            payments.markRefunded(orderId);
+            String refundMsg = "订单 " + orderId + " 已取消（" + reason + "），模拟资金 "
+                    + Fmt.money(o.amount()) + " 已原路退回买家（模拟退款）。";
+            me.addNotification(o.buyerId(), refundMsg);
+            me.addNotification(o.sellerId(), refundMsg);
+        } else {
+            String cancelMsg = "订单 " + orderId + " 已取消（" + reason + "），订单尚未支付，无需退款。";
+            me.addNotification(o.buyerId(), cancelMsg);
+            me.addNotification(o.sellerId(), cancelMsg);
+        }
+        // 商品回到在售（带 status='reserved' 前置条件，不覆盖卖家期间做的上下架）
+        goods.releaseReserved(o.goodsId());
         return detail(userId, orderId);
     }
 
@@ -211,6 +278,19 @@ public class OrderService {
 
     public OrderView detail(String userId, String orderId) {
         return toView(userId, requireParticipant(userId, orderId));
+    }
+
+    /** 支付流水（P13 支付记录 / P19 回执）：只有买卖双方能看 */
+    public List<PaymentView> payments(String userId, String orderId) {
+        requireParticipant(userId, orderId);
+        return payments.findByOrder(orderId).stream()
+                .map(p -> new PaymentView(
+                        p.id(), p.method(), Labels.payMethod(p.method()),
+                        p.amount(), Fmt.money(p.amount()),
+                        p.status(), Labels.payStatus(p.status()), p.failReason(),
+                        Fmt.full(p.createdAt()), Fmt.full(p.paidAt()),
+                        Fmt.full(p.refundedAt()), Fmt.full(p.settledAt())))
+                .toList();
     }
 
     /** 只有买卖双方能看这笔订单；猜编号也读不到别人的单子 */
@@ -311,7 +391,12 @@ public class OrderService {
                 o.paidAt() == null ? null : Fmt.full(o.paidAt()),
                 Fmt.full(o.createdAt()),
                 hints.isEmpty() ? null : String.join("；", hints),
-                actionPrimary, actionSecondary);
+                actionPrimary, actionSecondary,
+                o.payMethod(), o.payMethod() == null ? null : Labels.payMethod(o.payMethod()),
+                o.payRequestNo(),
+                o.refundedAt() != null,
+                o.refundedAt() == null ? null : Fmt.full(o.refundedAt()),
+                o.settledAt() == null ? null : Fmt.full(o.settledAt()));
     }
 
     /** 供评测/演示：把支付失败也变成一个明确的业务码，而不是 500 */

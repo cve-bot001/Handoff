@@ -136,13 +136,39 @@ CREATE TABLE `orders` (
   `contact_phone` VARCHAR(20)   NULL COMMENT '托管后可见的联系方式快照（BR12）',
   `reviewed`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '已评价',
   `cancel_reason` VARCHAR(160)  NULL,
-  `pay_request_no` VARCHAR(40)  NULL COMMENT '支付请求号（失败回执用）',
+  `pay_request_no` VARCHAR(40)  NULL COMMENT '支付请求号（最近一次，回执用）',
+  `pay_method`    VARCHAR(16)   NULL COMMENT '模拟支付方式：campus / wechat / alipay',
   `paid_at`       DATETIME      NULL,
+  `refunded_at`   DATETIME      NULL COMMENT '模拟退款时间（BR15）',
+  `settled_at`    DATETIME      NULL COMMENT '模拟放款给卖家时间（BR15）',
   `created_at`    DATETIME      NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_orders_buyer` (`buyer_id`,`status`),
   KEY `idx_orders_seller` (`seller_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单';
+
+-- ------------------------------------------------------------
+-- 订单支付流水（模拟，BR14 / BR15）
+--   每次点「确认支付」无论成败都留一条回执；成功 → 退款 / 放款 继续在同一行流转。
+--   status: failed 失败 / success 已支付·托管中 / refunded 已模拟退款 / settled 已模拟放款
+-- ------------------------------------------------------------
+DROP TABLE IF EXISTS `payment`;
+CREATE TABLE `payment` (
+  `id`          VARCHAR(32)   NOT NULL COMMENT '支付请求号 PAY…',
+  `order_id`    VARCHAR(8)    NOT NULL,
+  `buyer_id`    VARCHAR(8)    NOT NULL,
+  `method`      VARCHAR(16)   NOT NULL COMMENT 'campus / wechat / alipay / mock_fail',
+  `amount`      DECIMAL(10,2) NOT NULL,
+  `status`      VARCHAR(16)   NOT NULL COMMENT 'failed / success / refunded / settled',
+  `fail_reason` VARCHAR(200)  NULL,
+  `created_at`  DATETIME      NOT NULL,
+  `paid_at`     DATETIME      NULL,
+  `refunded_at` DATETIME      NULL,
+  `settled_at`  DATETIME      NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_payment_order` (`order_id`,`created_at`),
+  KEY `idx_payment_buyer` (`buyer_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='模拟支付流水';
 
 -- ------------------------------------------------------------
 -- 五、会话与消息
