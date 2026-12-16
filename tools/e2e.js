@@ -188,7 +188,11 @@ function ok(name, cond, detail) {
   await p.waitForSelector('[data-go="pay"]', { timeout: 8000 });
   ok("生成订单后进入选通道（金额带「模拟」标识）",
     (await p.locator(".modal .m-sub").innerText()).includes("模拟"));
+  ok("收银台初始未选方式时「确认支付」不可点（P19）",
+    await p.locator('[data-go="pay"]').isDisabled());
   await shot(p, "m-07-pay-choose");
+  await p.click('[data-pay="campus"]');
+  await p.waitForSelector('[data-go="pay"]:not([disabled])', { timeout: 8000 });
   await p.click('[data-go="pay"]');
   // 注意：.pay-result 在「支付中…」这个中间态就存在了，直接等它会把等待条件放空。
   // 这里等的是终态图标（✅ / ⚠️），而不是等一个早就出现的容器。
@@ -218,8 +222,12 @@ function ok(name, cond, detail) {
   const failText = await p.locator(".modal").innerText();
   ok("失败回执里带 402 与请求号", /402/.test(failText) && /请求号/.test(failText), failText.split("\n")[0]);
   ok("失败回执说明了原因（不是「操作失败」）", /原因|通道返回失败|余额|付/.test(failText));
-  ok("失败后可以重试", (await p.locator('[data-go="pay"]').count()) > 0);
+  ok("失败后可以重试（重新选择支付方式）", (await p.locator('[data-go="retry"]').count()) > 0);
   await shot(p, "m-10-pay-fail");
+  await p.click('[data-go="retry"]');
+  await p.waitForSelector('[data-pay="wechat"]', { timeout: 8000 });
+  await p.click('[data-pay="wechat"]');
+  await p.waitForSelector('[data-go="pay"]:not([disabled])', { timeout: 8000 });
   await p.click('[data-go="pay"]');
   await p.waitForSelector('.pay-result .big:has-text("✅")', { timeout: 15000 });
   await p.waitForTimeout(300);

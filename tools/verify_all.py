@@ -37,8 +37,8 @@ NODE = r"D:\.workbuddy\binaries\node\versions\22.22.2-3\node.exe"
 NODE_MODULES = r"D:\.workbuddy\binaries\node\workspace\node_modules"
 
 # 期望的初始种子计数（database/data.sql）。复位后立刻核对，防止「以为复位了其实没有」。
-# 2026-12-16：+内置管理员 A01（users 7）、+2 个待审核商品 G16/G17（goods 15）、+4 条举报种子（report 4）
-EXPECT = {"users": 7, "goods": 15, "orders": 6, "message": 11, "report": 4}
+# 2026-12-16：+内置管理员 A01（users 7）、+2 个待审核商品 G16/G17（goods 15）、+4 条举报种子（report 4）、+4 条支付流水（payment 4）
+EXPECT = {"users": 7, "goods": 15, "orders": 6, "message": 11, "report": 4, "payment": 4}
 
 
 def hr(title=""):
