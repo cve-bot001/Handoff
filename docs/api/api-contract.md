@@ -91,11 +91,14 @@
 | GET | `/api/orders?role=all\|buyer\|seller` | 是 | — | `[OrderView]` | `role` 由服务端按当前用户算出 |
 | GET | `/api/orders/{id}` | 是＋参与方 | — | `OrderView` | 非参与方 → 403 |
 | POST | `/api/orders` | 是＋已认证 | `{goodsId, meetPlace}` | `OrderView` | 下单即锁定商品为「已预订」。一商品同时只允许一笔有效订单（Q06）→ 409；买自己的 → 400；商品非在售 → 409 |
-| POST | `/api/orders/{id}/pay` | 是＋买家 | `{method}` | **成功 200** `{success:true, requestNo, order, hint}`；**失败 402** `{success:false, requestNo, order, failReason, hint}` | 模拟支付（S42/BR14）。`method=mock_fail` 是 Q09 保留的失败演示入口；金额末两位 `.99` 也自然失败。**失败不是 200 加一句「失败」，而是 402 ＋ 请求号 ＋ 原因 ＋ 可重试** |
-| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done`；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平） |
-| POST | `/api/orders/{id}/cancel` | 是＋参与方 | `{reason?}` | `OrderView` | 取消后商品回到在售，不把商品永久锁死 |
+| POST | `/api/orders/{id}/pay` | 是＋买家 | `{method}` | **成功 200** `{success:true, requestNo, order, failReason:null, hint, method, methodLabel}`；**失败 402** 同结构（`success:false, failReason` 有值） | 模拟支付（S42/BR14/BR15）。`method ∈ campus/wechat/alipay`，`mock_fail` 是 Q09 保留的失败演示入口，其他值 → 400；金额末两位 `.99` 也自然失败。**失败不是 200 加一句「失败」，而是 402 ＋ 请求号 ＋ 原因 ＋ 可重试**；订单已非 `pendingPay` → 409（重复支付 / 已取消）；超过支付时限（`app.order.pay-timeout-minutes`，默认 30 分钟）→ 409。每次尝试无论成败都写 `payment` 流水；成功只可能有一条 |
+| GET | `/api/orders/{id}/payments` | 是＋参与方 | — | `[PaymentView]` | 模拟支付流水（P13 支付记录 / P19 回执）：`{id(请求号), method, methodLabel, amount, amountText, status, statusLabel, failReason, createdAt, paidAt, refundedAt, settledAt}`；`status ∈ failed/success/refunded/settled`；非参与方 → 403 |
+| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done` 并写 `settledAt`（模拟放款，BR15），成功支付流水转 `settled`；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平） |
+| POST | `/api/orders/{id}/cancel` | 是＋参与方 | `{reason?}` | `OrderView` | 仅待付款 / 待面交（双方均未确认）可取消；**待收货（一方已确认）后直接取消 → 409**（S43，转纠纷 V2）。已支付取消 → 写 `refundedAt`、成功流水转 `refunded`（模拟原路退回，BR15）；未支付取消 → 无退款、无流水。取消后商品释放回在售（带 `status='reserved'` 前置条件） |
 
-**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary}`
+**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary, payMethod, payMethodLabel, payRequestNo, refunded, refundedAt, settledAt}`
+
+> 支付字段（BR14/BR15）：`escrowed` 表示「已支付并进入过托管」；`refunded` / `refundedAt` 表示已模拟原路退回；`settledAt` 表示双方确认完成后已模拟放款给卖家。
 
 > **BR12**：托管前 `contactPhone` 是脱敏值＋「付款托管后可见完整联系方式」；
 > 托管后是完整号码＋「资金已托管，可直接联系对方」。
