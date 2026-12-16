@@ -32,14 +32,16 @@ public class ChatService {
     private final GoodsRepository goods;
     private final MeRepository me;
     private final AuthService auth;
+    private final RiskControl risk;
 
     public ChatService(ChatRepository chat, UserRepository users, GoodsRepository goods,
-                       MeRepository me, AuthService auth) {
+                       MeRepository me, AuthService auth, RiskControl risk) {
         this.chat = chat;
         this.users = users;
         this.goods = goods;
         this.me = me;
         this.auth = auth;
+        this.risk = risk;
     }
 
     // ---------------- 会话列表 ----------------
@@ -86,7 +88,8 @@ public class ChatService {
     // ---------------- 消息 ----------------
 
     public record MessagePage(String convId, ConversationItem head, List<ConversationItem.Message> messages,
-                              boolean counterpartVerified, int myBargainUsed, int bargainLimit) {
+                              boolean counterpartVerified, int myBargainUsed, int bargainLimit,
+                              String riskHint) {
     }
 
     /** 读消息顺带标记已读：打开就算看过，这与「未读角标」是同一件事的两面 */
@@ -119,9 +122,14 @@ public class ChatService {
                 msgs.isEmpty() ? "text" : msgs.get(msgs.size() - 1).type(),
                 "", "");
 
+        // 风控提示（S33）：会话里出现站外引流/私下转账关键词 → 只提示、不拦截发送
+        boolean offsite = rows.stream().anyMatch(m -> risk.offsiteRisk(m.text()));
+        String riskHint = offsite
+                ? "请勿脱离平台交易：对话中出现了站外引流或私下转账关键词，请坚持平台内模拟托管与校内面交"
+                : null;
         return new MessagePage(convId, head, msgs,
                 peer == null || "verified".equals(peer.verifyStatus()),
-                chat.countBargainRounds(convId, userId), BARGAIN_ROUND_LIMIT);
+                chat.countBargainRounds(convId, userId), BARGAIN_ROUND_LIMIT, riskHint);
     }
 
     private ConversationItem.Message toMessage(String me, ChatRepository.MessageRow m) {

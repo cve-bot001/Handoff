@@ -26,6 +26,8 @@ public final class ErrorCodes {
     public static final int NOT_OWNER = 40300;      // 不是这件商品/订单的主人
     public static final int NOT_VERIFIED = 40301;   // 未完成学生认证
     public static final int NOT_PARTICIPANT = 40302; // 不是这笔会话/订单的参与方
+    public static final int NOT_ADMIN = 40303;      // 不是内置管理员（BR16）
+    public static final int ACCOUNT_BANNED = 40304; // 账号已被封禁（BR17）
 
     // ---- 资源 ----
     public static final int NOT_FOUND = 40400;

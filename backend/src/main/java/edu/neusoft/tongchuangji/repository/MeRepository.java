@@ -249,6 +249,24 @@ public class MeRepository {
                 nextReportId(), reporterId, targetType, targetId, reason, detail);
     }
 
+    /** 同一举报人对同一对象是否还有未处理的举报（S31：重复举报不重复入库） */
+    public boolean hasPendingReport(String reporterId, String targetType, String targetId) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM report WHERE reporter_id=? AND target_type=? AND target_id=? "
+                        + "AND status='pending'", Integer.class, reporterId, targetType, targetId);
+        return n != null && n > 0;
+    }
+
+    /** 违规处罚扣信誉分：未录入信誉的新同学以初始 60 分为基准（BR03） */
+    public void penalizeReputation(String userId, int delta) {
+        Integer cur = jdbc.queryForObject("SELECT reputation FROM users WHERE id=?", Integer.class, userId);
+        int base = cur == null ? 60 : cur;
+        int next = Math.max(0, Math.min(100, base + delta));
+        String level = next >= 90 ? "信誉优秀" : next >= 75 ? "信誉良好"
+                : next >= 60 ? "信誉一般" : "信誉较低";
+        jdbc.update("UPDATE users SET reputation=?, level_label=? WHERE id=?", next, level, userId);
+    }
+
     public List<ReportRow> listReports(String reporterId) {
         return jdbc.query("SELECT id,reporter_id,target_type,target_id,reason,detail,status,created_at "
                         + "FROM report WHERE reporter_id=? ORDER BY created_at DESC",

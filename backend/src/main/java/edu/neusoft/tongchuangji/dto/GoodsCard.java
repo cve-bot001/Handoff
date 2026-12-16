@@ -11,13 +11,13 @@ public record GoodsCard(String id, String title, String cat, String catName, Str
                         BigDecimal price, String priceText, String cover, java.util.List<String> images,
                         String status, String statusLabel, int views, int asks,
                         String sellerId, String sellerName, String campus, Integer sellerRep,
-                        boolean mine, Integer photoLeft, String offShelfAt) {
+                        boolean mine, Integer photoLeft, String offShelfAt, String auditNote) {
 
     /** 详情页在卡片之外还需要的东西 */
     public record Detail(GoodsCard card, List<Spec> spec, String description, String createdAt,
                          UserView.Brief seller, boolean favorited, String activeHint,
                          String activeOrderId, String activeOrderStatus, String activeOrderStatusLabel,
-                         String meetSuggest, String escrowText) {
+                         String meetSuggest, String escrowText, String riskTip) {
     }
 
     public record Spec(String key, String label, String value) {

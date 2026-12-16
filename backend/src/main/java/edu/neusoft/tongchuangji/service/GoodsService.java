@@ -45,10 +45,11 @@ public class GoodsService {
     private final OrderRepository orders;
     private final AuthService auth;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
+    private final RiskControl risk;
 
     public GoodsService(GoodsRepository goods, UserRepository users, MetaRepository meta,
                         MeRepository me, OrderRepository orders, AuthService auth,
-                        com.fasterxml.jackson.databind.ObjectMapper json) {
+                        com.fasterxml.jackson.databind.ObjectMapper json, RiskControl risk) {
         this.goods = goods;
         this.users = users;
         this.meta = meta;
@@ -56,6 +57,7 @@ public class GoodsService {
         this.orders = orders;
         this.auth = auth;
         this.json = json;
+        this.risk = risk;
     }
 
     /** 库里存的是 JSON 数组字符串；解析失败当没图处理，别让一张坏数据拖垮整个列表 */
@@ -143,7 +145,8 @@ public class GoodsService {
                     s == null ? null : s.reputation(),
                     currentUserId != null && currentUserId.equals(g.sellerId()),
                     g.photoLeft(),
-                    g.offShelfAt() == null ? null : Fmt.timeText(g.offShelfAt())));
+                    g.offShelfAt() == null ? null : Fmt.timeText(g.offShelfAt()),
+                    g.auditNote()));
         }
         return out;
     }
@@ -197,11 +200,16 @@ public class GoodsService {
             hint = "已面交，等待双方确认收货";
         }
 
+        // 风控提示（S33）：异常低价只在商品仍处于可交易状态时展示
+        String riskTip = ("onSale".equals(g.status()) || "needPhoto".equals(g.status())
+                || "reserved".equals(g.status()))
+                ? risk.lowPriceTip(g.catId(), g.price()) : null;
+
         return new GoodsCard.Detail(card, spec, g.description(), Fmt.full(g.createdAt()), seller,
                 favorited, hint,
                 mineActive ? activeId : null, activeStatus, activeLabel,
                 "图书馆一楼大厅 · 教学楼 A 座门口 · 宿舍楼下",
-                "资金由平台托管（模拟），确认收货后才会打给卖家");
+                "资金由平台托管（模拟），确认收货后才会打给卖家", riskTip);
     }
 
     // ---------------- 发布 ----------------
@@ -238,14 +246,33 @@ public class GoodsService {
         List<String> images = normalizeImages(req.images());
 
         String id = goods.nextId();
-        // BR07：无图发布的剩余补图时长（小时），有图为 null
-        Integer photoLeft = images.isEmpty() ? 72 : null;
-        String status = images.isEmpty() ? "needPhoto" : "onSale";
+        String title = req.title().trim();
+        String desc = req.description().trim();
+        // 风控扫描：违规词 / 站外引流 / 异常低价 → 先交人工审核，不直接进商品流
+        List<String> risks = risk.scanGoods(title, desc, req.cat(), req.price());
+        Integer photoLeft;
+        String status;
+        String auditNote = null;
+        if (!risks.isEmpty()) {
+            status = "pendingReview";
+            photoLeft = null;
+            auditNote = "风控命中：" + String.join("；", risks);
+        } else if (images.isEmpty()) {
+            // BR07：无图发布的剩余补图时长（小时），有图为 null
+            status = "needPhoto";
+            photoLeft = 72;
+        } else {
+            status = "onSale";
+            photoLeft = null;
+        }
         GoodsRepository.GoodsRow row = new GoodsRepository.GoodsRow(
-                id, req.title().trim(), req.cat(), req.tag(), req.price(), userId,
+                id, title, req.cat(), req.tag(), req.price(), userId,
                 status, cover, images.isEmpty() ? null : toJson(images),
-                0, 0, req.description().trim(), photoLeft, null, null);
+                0, 0, desc, photoLeft, null, null, auditNote);
         goods.insert(row);
+        if ("pendingReview".equals(status)) {
+            me.addNotification(userId, "你的商品《" + title + "》已提交审核（" + auditNote + "），管理员通过后才会展示");
+        }
 
         int i = 0;
         for (MetaRepository.Field f : cat.fields()) {
@@ -297,9 +324,19 @@ public class GoodsService {
         if (!allowed.contains(status)) {
             throw BizException.badRequest("不支持的状态：" + status);
         }
+        if ("pendingReview".equals(g.status())) {
+            throw BizException.conflict("商品正在审核中，审核通过后才能上下架");
+        }
         // 有人正在交易时不允许直接下架，否则对方的面交就落空了
         if (("offShelf".equals(status) || "soldOut".equals(status)) && goods.hasActiveOrder(goodsId)) {
             throw BizException.conflict("这件商品还有进行中的订单，先处理完订单再下架");
+        }
+        // 曾被审核驳回/风控下架的商品，重新上架要再过一次审核（避免改一改就绕过审核）
+        if ("onSale".equals(status) && "offShelf".equals(g.status()) && g.auditNote() != null) {
+            List<String> risks = risk.scanGoods(g.title(), g.description(), g.catId(), g.price());
+            String note = risks.isEmpty() ? "重新上架待复核" : "风控命中：" + String.join("；", risks);
+            goods.moveToPendingReview(goodsId, note);
+            return detail(goodsId, userId);
         }
         goods.updateStatus(goodsId, status);
         return detail(goodsId, userId);
@@ -322,6 +359,7 @@ public class GoodsService {
         if (goods.hasActiveOrder(goodsId)) {
             throw BizException.conflict("这件商品还有进行中的订单，先处理完订单再改");
         }
+        String wasStatus = g.status();
 
         MetaRepository.Category cat = meta.findAll().stream()
                 .filter(c -> c.id().equals(g.catId()))
@@ -363,6 +401,18 @@ public class GoodsService {
             }
         }
 
+        // 风控复核：编辑后命中违规词/异常低价 → 回待审核；原本就在待审核的保持待审核（不靠编辑绕过）
+        List<String> risks = risk.scanGoods(req.title().trim(), req.description().trim(), g.catId(), req.price());
+        String curStatus = goods.findById(goodsId).map(GoodsRepository.GoodsRow::status).orElse(g.status());
+        if ("pendingReview".equals(wasStatus) || "pendingReview".equals(curStatus)
+                || (!risks.isEmpty() && !"soldOut".equals(curStatus))) {
+            String note = risks.isEmpty()
+                    ? (g.auditNote() == null ? "修改后待重新审核" : g.auditNote())
+                    : "风控命中：" + String.join("；", risks);
+            goods.moveToPendingReview(goodsId, note);
+            me.addNotification(userId, "你的商品《" + req.title().trim() + "》修改后进入待审核，管理员通过后才会展示");
+        }
+
         return detail(goodsId, userId);
     }
 
@@ -387,7 +437,11 @@ public class GoodsService {
     }
 
     public CardPage myGoods(String userId, String statusParam, int page, int size) {
-        return list(null, null, null, statusParam, userId, "latest", page, size, userId);
+        // 「全部」要能看见自己已下架/待审核/已驳回的商品：搜索默认排除它们，这里显式传全量非删除状态
+        String st = (statusParam == null || statusParam.isBlank())
+                ? "onSale,reserved,soldOut,offShelf,needPhoto,pendingReview"
+                : statusParam;
+        return list(null, null, null, st, userId, "latest", page, size, userId);
     }
 
     public BigDecimal priceOf(String goodsId) {

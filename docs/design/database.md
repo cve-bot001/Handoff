@@ -7,11 +7,11 @@
 
 | 表 | 说明 | 字段数 |
 | --- | --- | --- |
-| `users` | 账号、认证状态、信誉分与校区（信誉可为 NULL，表示未录入） | 18 |
+| `users` | 账号、认证状态、信誉分与校区；含 `role`（内置管理员）、`banned`/封禁信息（信誉可为 NULL） | 23 |
 | `category` | 三个品类：教材 / 宿舍大件 / 同校数码 | 3 |
 | `category_tag` | 品类下的标签，用于首页与发布页的标签筛选 | 3 |
 | `category_field` | 品类专属字段定义（如教材的「第几版」） | 6 |
-| `goods` | 商品主体，7 种状态；图片只存路径 JSON | 15 |
+| `goods` | 商品主体，8 种状态（含 `pendingReview` 待审核）；图片只存路径 JSON；`audit_note` 记风控命中/驳回原因 | 16 |
 | `goods_spec` | 商品在分类专属字段上的取值 | 5 |
 | `orders` | 订单，买家/卖家两个外键；状态机 5 档 | 16 |
 | `conversation` | 会话：以商品或求购为上下文的一对一聊天 | 6 |
@@ -21,7 +21,7 @@
 | `credit_ledger` | 信誉流水，加分扣分都留痕 | 5 |
 | `review` | 交易完成后的互评（1—5 星 + 文字） | 7 |
 | `feedback` | 设置页的问题反馈 | 4 |
-| `report` | 举报工单，管理端未实现前状态恒为待处理 | 8 |
+| `report` | 举报工单：待处理/已处理/已驳回，含处置动作、理由、处置人与时间 | 12 |
 | `want` | 求购需求，价区间 + 响应数 | 8 |
 
 ## 二、关系
@@ -61,6 +61,11 @@ orders 1 ── n review          完成后买卖双方各评一次
 | `notify_order` | TINYINT(1) | 订单动态通知开关 |
 | `notify_system` | TINYINT(1) | 系统通知开关 |
 | `phone_visibility` | VARCHAR(16) | 手机号可见范围：deal/campus/none |
+| `role` | VARCHAR(16) | `user` / `admin`（内置管理员 A01，BR16） |
+| `banned` | TINYINT(1) | 是否被封禁（BR17） |
+| `ban_reason` | VARCHAR(200) | 封禁理由 |
+| `banned_at` | DATETIME | 封禁时间 |
+| `banned_by` | VARCHAR(8) | 处置的管理员编号 |
 | `created_at` | DATETIME | — |
 
 ### `category`

@@ -41,6 +41,14 @@ VALUES
  'pbkdf2$120000$O4ZCxXlcZUvZwVsz674UEA==$vrVLxxCZR2WwYUTTkyJAXQ3yhyYshaYvsyeeMWAW8cw=',
  '2023 级','软件工程','23068240105',0,'2025-09-15 08:40:00');
 
+-- 内置管理员（BR16）：不走普通注册流程，不由前端声明；手机号 13000000000 / 密码 123456
+INSERT INTO `users`
+(`id`,`nickname`,`campus`,`verify_status`,`reputation`,`level_label`,`phone`,`joined`,`password_hash`,`grade`,`major`,`student_no`,`online`,`created_at`,`role`)
+VALUES
+('A01','管理员','东校区','verified',NULL,'内置管理员','13000000000','2026-09-01',
+ 'pbkdf2$120000$TOvrCL+bc2Ut3uKc/cV9RA==$pCyOhOQVBH5hi/EmdTXqMR4+5p6zxOJd+94YeGSkyMo=',
+ NULL,NULL,NULL,0,'2026-09-01 08:00:00','admin');
+
 -- ------------------------------------------------------------
 -- 分类 / 标签 / 专属字段
 -- ------------------------------------------------------------
@@ -96,6 +104,16 @@ VALUES
  '已下架，收藏里保留为失效项。',NULL,'2026-10-02 10:30:00','2026-09-20 09:00:00'),
 ('G15','大学物理实验报告册（空白）','CAT-BOOK','专业课',0.00,'U03','onSale','book_stack',0,0,
  '0 元赠送——「真实的 0 要显示成 0」的载体。',NULL,NULL,'2026-10-11 17:50:00');
+
+-- 待审核商品（P20 待办台演示样本）：由风控规则打回人工审核，不在商品流里出现
+INSERT INTO `goods`
+(`id`,`title`,`cat_id`,`tag`,`price`,`seller_id`,`status`,`cover`,`views`,`asks`,`description`,`photo_left`,`off_shelf_at`,`audit_note`,`created_at`)
+VALUES
+('G16','高数期末论文代写 包过','CAT-BOOK','专业课',60.00,'U03','pendingReview','book_stack',0,0,
+ '专业团队代写，保证包过，先付定金。',NULL,NULL,'风控命中：违规关键词「代写」「包过」',DATE_SUB(NOW(), INTERVAL 26 MINUTE)),
+('G17','iPhone 15 Pro 256G 急出','CAT-DIGI','手机',9.90,'U02','pendingReview','tablet',0,0,
+ '急用钱，苹果手机低价出，先到先得。',NULL,NULL,'风控命中：价格显著低于同类商品',DATE_SUB(NOW(), INTERVAL 12 MINUTE));
+UPDATE `goods` SET `images`='["/img/goods/g04-1.jpg", "/img/goods/g04-2.jpg"]' WHERE `id`='G17';
 
 
 -- ------------------------------------------------------------
@@ -239,3 +257,15 @@ INSERT INTO `want` (`id`,`title`,`range_min`,`range_max`,`by_user_id`,`responder
 ('W01','求购：概率论与数理统计（浙大四版）',15.00,25.00,'U04',3,1,'2026-10-11 10:20:00'),
 ('W02','求购：桌面显示器支架（单臂）',40.00,80.00,'U03',0,1,'2026-10-11 16:45:00'),
 ('W03','求购：自行车 U 型锁',10.00,30.00,'U05',5,0,'2026-10-06 09:30:00');
+
+-- ------------------------------------------------------------
+-- 举报种子（P20 / P21 管理端演示）
+--   R02 + R03 同指 G04：待办台合并为一条并显示被举报次数（S44）
+--   R01 指 G01（无进行中订单，可直接演示「下架商品」）
+--   R04 指用户 U03（演示「警告 / 封禁」）
+-- ------------------------------------------------------------
+INSERT INTO `report` (`id`,`reporter_id`,`target_type`,`target_id`,`reason`,`detail`,`status`,`created_at`) VALUES
+('R01','U01','goods','G01','fake','描述写着上下册齐全，但卖家只肯当面给上册，怀疑货不对板','pending',DATE_SUB(NOW(), INTERVAL 42 MINUTE)),
+('R02','U05','goods','G04','offsitePay','卖家在私聊里让我加微信转账，不走平台托管','pending',DATE_SUB(NOW(), INTERVAL 31 MINUTE)),
+('R03','U06','goods','G04','fake','描述说无磕碰，实拍图边框有明显磕痕','pending',DATE_SUB(NOW(), INTERVAL 9 MINUTE)),
+('R04','U01','user','U03','harassment','在聊天中多次辱骂，拒绝正常沟通','pending',DATE_SUB(NOW(), INTERVAL 18 MINUTE));

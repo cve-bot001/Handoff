@@ -391,7 +391,8 @@
       h === "#/notices" ||
       h.indexOf("#/chat") === 0 ||
       h.indexOf("#/me") === 0 || h === "#/credit" ||
-      h === "#/settings" || h.indexOf("#/order/") === 0;
+      h === "#/settings" || h.indexOf("#/order/") === 0 ||
+      h.indexOf("#/admin") === 0;   // 管理端（BR16）：未登录先引导登录，非管理员由服务端 403
   }
   /**
    * 页面父级：所有「返回」都回父页面，不再用 history.back()。
@@ -408,6 +409,8 @@
     if (h === "#/notices") return "#/messages";
     if (h.indexOf("#/me/") === 0) return "#/me";         // 我的发布 / 订单 / 收藏 / 信誉 → 个人中心
     if (h === "#/settings" || h.indexOf("#/order/") === 0 || h.indexOf("#/edit/") === 0) return "#/me";
+    if (h.indexOf("#/admin/") === 0) return "#/admin";
+    if (h === "#/admin") return "#/me";
     return "#/home";
   }
 
@@ -1154,8 +1157,17 @@
         banner = '<div class="banner danger"><span>!</span><span><b>待补图</b>发布后 72 小时内未补实物图将自动下架（BR07）。</span></div>';
       } else if (g.status === "soldOut") {
         banner = '<div class="banner neutral"><span>·</span><span><b>已售出</b>看看卖家的其他在售商品吧。</span></div>';
+      } else if (g.status === "pendingReview") {
+        banner = '<div class="banner info"><span>·</span><span><b>待审核</b>' +
+          esc(g.auditNote || "等待管理员审核") + "，通过后才会公开展示。</span></div>";
       } else if (g.status === "offShelf") {
-        banner = '<div class="banner neutral"><span>·</span><span><b>已下架</b>这件商品暂时不卖了。</span></div>';
+        banner = '<div class="banner neutral"><span>·</span><span><b>已下架</b>' +
+          esc(g.auditNote ? "下架/审核原因：" + g.auditNote : "这件商品暂时不卖了。") + "</span></div>";
+      }
+      /* 风控提示（S33）：价格显著低于同类 → 详情页显著提示，但不禁用购买 */
+      if (d.riskTip) {
+        banner += '<div class="banner warn risk-tip"><span>!</span><span><b>价格异常，请注意核实</b>' +
+          esc(d.riskTip) + "</span></div>";
       }
 
       var kv = (d.spec || []).map(function (sp) {
@@ -1164,10 +1176,12 @@
 
       var actions;
       if (own) {
-        actions = (g.status === "onSale" || g.status === "reserved" || g.status === "needPhoto"
+        var ownAct = (g.status === "onSale" || g.status === "reserved" || g.status === "needPhoto")
             ? '<button class="btn ghost" data-act="goods-off" data-id="' + esc(g.id) + '">下架</button>'
-            : '<button class="btn ghost" data-act="goods-on" data-id="' + esc(g.id) + '">重新上架</button>') +
-          '<button class="btn fill" data-act="mine-share">去我的发布管理</button>';
+            : (g.status === "offShelf"
+                ? '<button class="btn ghost" data-act="goods-on" data-id="' + esc(g.id) + '">重新上架</button>'
+                : "");
+        actions = ownAct + '<button class="btn fill" data-act="mine-share">去我的发布管理</button>';
       } else {
         var favBtn = '<button class="icon-act" data-act="fav" data-id="' + esc(g.id) + '">' + ICONS.heart +
           "<span>" + (d.favorited ? "已收藏" : "收藏") + "</span></button>";
@@ -1771,12 +1785,16 @@
         if (ui.editId) {
           var editedId = ui.editId;
           ui.editId = null; ui.editData = null; ui.pubImages = []; ui.pubDraft = null;
-          toast("已保存修改");
+          toast(d && d.card && d.card.status === "pendingReview" ? "已保存修改，商品进入待审核" : "已保存修改");
           ui.from = "#/me/publish";             // 从我的发布进来编辑的：新详情页的父级仍是我的发布
           replaceHash("#/goods/" + editedId);   // 表单已完成：返回不该再退回编辑页
           return;
         }
-        toast("发布成功：" + d.card.title + (d.card.status === "needPhoto" ? "（待补图，72 小时内补）" : "，已进入首页商品流"));
+        var pst = d.card.status;
+        toast(pst === "pendingReview"
+          ? "已提交审核（" + (d.card.auditNote || "命中风控规则") + "），通过后才会展示"
+          : (pst === "needPhoto" ? "发布成功：" + d.card.title + "（待补图，72 小时内补）"
+            : "发布成功：" + d.card.title + "，已进入首页商品流"));
         ui.pubImages = [null, null, null];
         ui.pubDraft = null;                  // 发布完成，下一件从空白开始
         S.cateCounts = null;                 // 分类页的「在卖几件」得重算
@@ -2071,6 +2089,7 @@
     var verified = page ? page.counterpartVerified : true;
     var used = page ? page.myBargainUsed : 0;
     var limit = page ? page.bargainLimit : 3;
+    var riskHint = page ? page.riskHint : null;
     var name = head ? head.peerName : "";
     var pid = head ? head.peerId : "";
 
@@ -2097,6 +2116,9 @@
         chatCtxHtml(sel) +
         (!verified
           ? '<div class="chat-tip"><span>对方还没有完成学生认证，站内信请只用于约见面</span></div>'
+          : "") +
+        (riskHint
+          ? '<div class="chat-tip warn chat-risk-tip" role="alert"><span>⚠ ' + esc(riskHint) + "</span></div>"
           : "") +
         '<div class="chat-body" id="chat-body">' + chatBodyHtml(messages, head, sel) + "</div>" +
         chatDockHtml(sel, used, limit, verified) +
@@ -2304,7 +2326,9 @@
         esc(u.verifyLabel) + (u.joined ? " · " + esc(u.joined) + " 加入" : "") + "</span></div>" +
         (S.me.id ? '<div class="mi" data-nav="#/seller/' + esc(S.me.id) + '">我的主页（别人看到的我）<span class="sub">›</span></div>' : "") +
         '<div class="mi" data-nav="#/settings"><span class="ic">⚙️</span>设置<span class="sub">账号 · 通知 · 隐私</span></div>' +
-        '<div class="mi" data-act="stub"><span class="ic">🛡️</span>管理端<span class="sub">与用户端隔离（BR16）· 本版未实现</span></div>' +
+        (u.role === "admin"
+          ? '<div class="mi" data-nav="#/admin"><span class="ic">🛡️</span>管理端<span class="sub">待办台 · 举报处置 · 用户管理</span></div>'
+          : "") +
         '<div class="mi" data-act="logout"><span class="ic">🚪</span>退出登录<span class="sub">›</span></div>' +
         "</div>";
 
@@ -2362,7 +2386,7 @@
       items.forEach(function (g) { counts[g.status] = (counts[g.status] || 0) + 1; });
 
       var chips = [["all", "全部"], ["onSale", "在售"], ["needPhoto", "待补图"],
-        ["reserved", "交易中"], ["offShelf", "已下架"]].map(function (f) {
+        ["reserved", "交易中"], ["pendingReview", "审核中"], ["offShelf", "已下架"]].map(function (f) {
         var n = f[0] === "all" ? items.length : (counts[f[0]] || 0);
         if (f[0] !== "all" && !n) return "";      // 没有这类就别占位
         return '<button class="chip' + (ui.myGoodsFilter === f[0] ? " on" : "") +
@@ -2393,7 +2417,11 @@
         var warn = g.status === "needPhoto"
           ? '<div class="mg-note danger">待补图：' +
             (g.photoLeft == null ? "72 小时计时中" : "还剩 " + g.photoLeft + " 小时") + "，超时将自动下架（BR07）</div>"
-          : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : "");
+          : (g.status === "pendingReview"
+            ? '<div class="mg-note danger">审核中：' + esc(g.auditNote || "等待管理员审核") + "，通过后才会展示在商品流中</div>"
+            : (g.status === "offShelf" && g.auditNote
+              ? '<div class="mg-note danger">下架/审核原因：' + esc(g.auditNote) + "</div>"
+              : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : "")));
 
         /* 卖家操作：编辑 / 下架或重新上架 / 删除（有进行中订单时后端会 409，前端不藏按钮，让用户知道为什么不行） */
         var canDown = g.status === "onSale" || g.status === "needPhoto";
@@ -2429,8 +2457,10 @@
 
   /** 列表里直接上下架，不跳详情页；成功后只重画「我的发布」这一块 */
   function changeGoodsInline(id, status) {
-    api.goods.changeStatus(id, status).then(function () {
-      toast(status === "offShelf" ? "已下架" : "已重新上架");
+    api.goods.changeStatus(id, status).then(function (d) {
+      var st = d && d.card ? d.card.status : status;
+      toast(st === "pendingReview" ? "已提交审核，通过后自动上架"
+        : (status === "offShelf" ? "已下架" : "已重新上架"));
       loadMyGoods(renderToken);
     }).catch(function (e) { fail(e, "改状态失败"); });
   }
@@ -3400,6 +3430,523 @@
   /* ============================================================
    * 十四、路由
    * ============================================================ */
+  /* ============================================================
+   * 管理端（P20 待办台 / P21 举报处置 / P22 用户管理）
+   *   - 与用户端物理分离（BR16）：入口只在「我的」对管理员显示，不出现底部 Tab / 页签行；
+   *   - 所有权限由服务端判定（普通用户直连接口 403 且无数据），前端只负责「无权访问」的画法；
+   *   - P20 待办为零 ≠ 加载失败；P21 已被他人处置 ≠ 提交失败；P22 检索无匹配 ≠ 用户库为空。
+   * ============================================================ */
+  var admState = {
+    userQ: "", userFilter: "all", users: [], usersSel: null, userDetail: null, detail: null
+  };
+  var ADM_REJECT_REASONS = ["商品信息与实际不符", "涉及违禁或违规内容", "价格异常，疑似诈骗", "图片或描述不符合规范"];
+
+  function admShell(inner, active, title) {
+    var navs = [["todos", "待办台", 'data-nav="#/admin"'],
+      ["reports", "举报处置", 'data-nav="#/admin"'],
+      ["users", "用户管理", 'data-nav="#/admin/users"']];
+    var tabsHtml = navs.map(function (n) {
+      return '<button class="adm-tab' + (active === n[0] ? " on" : "") + '" ' + n[2] + ">" + n[1] + "</button>";
+    }).join("");
+    shell(
+      '<div class="adm">' +
+        '<header class="adm-top">' +
+          '<div class="adm-brand"><span class="logo">同</span><b>同窗集 · 管理端</b></div>' +
+          '<nav class="adm-tabs">' + tabsHtml + "</nav>" +
+          '<div class="adm-me"><span class="adm-badge">管理员 · 内置账号</span>' +
+            '<button class="tb-btn" data-act="logout">退出</button></div>' +
+        "</header>" +
+        '<div class="adm-body">' +
+          (title ? '<div class="adm-title">' + esc(title) + "</div>" : "") + inner +
+        "</div>" +
+      "</div>",
+      { noTop: true, noTab: true, raw: true, search: false });
+  }
+
+  /** 非管理员：不渲染管理端顶栏/导航，只给一页「无权访问」（BR16 普通用户不可见入口） */
+  function admDeniedShell(e) {
+    shell('<div class="adm-denied-wrap">' + admError(e) + "</div>",
+      { noTop: true, noTab: true, raw: true, search: false });
+  }
+
+  function admError(e) {
+    if (e && e.status === 403) {
+      return '<div class="empty adm-denied"><div class="ic">🚫</div><b>无权访问</b>' +
+        '<div style="color:var(--text3);font-size:14px">' + esc(e.message || "管理端仅对内置管理员开放（BR16）") + "</div>" +
+        '<div class="act"><button class="btn ghost sm" data-nav="#/home">返回首页</button></div></div>';
+    }
+    return blockError(e);
+  }
+
+  /* ---------- P20 待办台 ---------- */
+  function viewAdminTodos() {
+    if (!S.me) { nav("#/admin"); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    var token = ++renderToken;
+    admShell(blockLoading("正在加载待办台…"), "todos", "待办台");
+    api.admin.todos().then(function (t) {
+      if (token !== renderToken) return;
+      var goods = t.pendingGoods || [], reports = t.pendingReports || [];
+      var stat = '<div class="adm-stats">' +
+        '<div class="adm-stat"><span>待审核商品</span><b>' + goods.length + "</b></div>" +
+        '<div class="adm-stat"><span>待处置举报</span><b>' + reports.length + "</b></div>" +
+        "</div>";
+      var left;
+      if (!goods.length) {
+        left = '<div class="adm-empty"><b>暂无待审核商品</b><span>新发布命中风控规则的商品会出现在这里</span></div>';
+      } else {
+        left = '<div class="adm-list" id="adm-goods">' + goods.map(function (g) {
+          return '<div class="adm-row">' +
+            '<div class="adm-row-main">' +
+              '<div class="adm-thumb">' + imgbox(g.cover, "", g.images || []) + "</div>" +
+              '<div class="adm-row-txt"><b>' + esc(g.title) + "</b>" +
+                "<span>" + esc(g.sellerName) + " · " + esc(g.catName || "") + " · " + esc(g.priceText) + " · " + esc(g.createdAt) + "</span>" +
+                (g.auditNote ? '<em class="adm-flag">' + esc(g.auditNote) + "</em>" : "") +
+              "</div>" +
+            "</div>" +
+            '<div class="adm-row-acts">' +
+              '<button class="btn sm fill" data-adm-review="' + esc(g.id) + '" data-approve="1">通过</button>' +
+              '<button class="btn sm ghost danger" data-adm-review="' + esc(g.id) + '" data-approve="0" data-title="' + esc(g.title) + '">驳回</button>' +
+              '<div class="adm-row-err"></div>' +
+            "</div></div>";
+        }).join("") + "</div>";
+      }
+      var right;
+      if (!reports.length) {
+        right = '<div class="adm-empty"><b>暂无待处理举报</b><span>用户提交的举报会出现在这里</span></div>';
+      } else {
+        right = '<div class="adm-list" id="adm-reports">' + reports.map(function (r) {
+          return '<div class="adm-row">' +
+            '<div class="adm-row-txt">' +
+              "<b>" + esc(r.targetTitle) + (r.count > 1 ? ' <span class="adm-cnt">被举报 ' + r.count + " 次</span>" : "") + "</b>" +
+              "<span>" + esc(r.targetSub) + " · " + esc(r.reasonLabel) + "</span>" +
+              '<em class="adm-flag">' + esc(r.detail) + "</em>" +
+              "<span>" + esc(r.reporterName) + " 举报 · " + esc(r.atText) + "</span>" +
+            "</div>" +
+            '<div class="adm-row-acts"><button class="btn sm fill" data-nav="#/admin/reports/' + esc(r.reportId) + '">去处置</button></div>' +
+          "</div>";
+        }).join("") + "</div>";
+      }
+      var bothZero = !goods.length && !reports.length;
+      admShell(stat +
+        (bothZero
+          ? '<div class="adm-allclear"><span class="adm-clear-ic">✓</span><b>暂无待办事项</b>' +
+            "<span>当前没有需要处理的审核或举报——这不是错误，是平台一切正常。</span></div>"
+          : "") +
+        '<div class="adm-cols">' +
+          '<section class="adm-col"><h3>待审核商品 <i>' + goods.length + "</i></h3>" + left + "</section>" +
+          '<section class="adm-col"><h3>待处理举报 <i>' + reports.length + "</i></h3>" + right + "</section>" +
+        "</div>",
+        "todos", "待办台");
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      if (e && e.status === 403) { admDeniedShell(e); return; }
+      admShell(admError(e), "todos", "待办台");
+    });
+  }
+
+  function admReviewClick(btn) {
+    var id = btn.getAttribute("data-adm-review");
+    var approve = btn.getAttribute("data-approve") === "1";
+    if (!approve) {
+      admRejectModal(id, btn.getAttribute("data-title") || id);
+      return;
+    }
+    var row = btn.closest(".adm-row");
+    var errBox = row ? row.querySelector(".adm-row-err") : null;
+    btn.disabled = true;
+    api.admin.reviewGoods(id, true, null).then(function () {
+      toast("已通过，商品已进入在售/待补图流程");
+      viewAdminTodos();
+    }).catch(function (e) {
+      btn.disabled = false;
+      if (errBox) errBox.textContent = (e.message || "操作失败") + "（可再点一次重试）";
+      toast(e.message || "操作失败");
+    });
+  }
+
+  function admRejectModal(id, title) {
+    var mask = el('<div class="modal-mask" data-closable="1"></div>');
+    var picked = ADM_REJECT_REASONS[0];
+    mask.innerHTML = '<div class="modal"><h3>驳回商品</h3>' +
+      '<div class="m-sub">' + esc(title) + " · 驳回必须给原因，卖家会收到通知。</div>" +
+      '<div class="field"><label>驳回原因</label>' +
+      ADM_REJECT_REASONS.map(function (r, i) {
+        return '<label class="radio-row"><input type="radio" name="rj" value="' + esc(r) + '"' +
+          (i === 0 ? " checked" : "") + ">" + esc(r) + "</label>";
+      }).join("") +
+      '<label class="radio-row"><input type="radio" name="rj" value="__custom">其他（填写原因）</label>' +
+      '<input id="adm-rj-custom" maxlength="200" placeholder="自定义原因（选「其他」时必填）" hidden>' +
+      '<div class="emsg" id="adm-rj-err"></div></div>' +
+      '<button class="btn fill danger" style="width:100%" id="adm-rj-ok">确认驳回</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("change", function (ev) {
+      if (ev.target.name === "rj") {
+        picked = ev.target.value;
+        mask.querySelector("#adm-rj-custom").hidden = picked !== "__custom";
+      }
+    });
+    mask.querySelector("#adm-rj-ok").addEventListener("click", function () {
+      var btn = this;
+      var reason = picked === "__custom"
+        ? (mask.querySelector("#adm-rj-custom").value || "").trim() : picked;
+      if (reason.length < 2) {
+        mask.querySelector("#adm-rj-err").textContent = "请填写驳回原因（至少 2 个字）";
+        return;
+      }
+      btn.disabled = true; btn.textContent = "提交中…";
+      api.admin.reviewGoods(id, false, reason).then(function () {
+        mask.remove();
+        toast("已驳回，卖家会收到通知");
+        viewAdminTodos();
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = "确认驳回";
+        mask.querySelector("#adm-rj-err").textContent = e.message || "操作失败，请重试（原因已保留）";
+      });
+    });
+  }
+
+  /* ---------- P21 举报处置 ---------- */
+  function viewAdminReport(id) {
+    if (!S.me) { nav("#/admin/reports/" + id); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    var token = ++renderToken;
+    admShell(blockLoading("正在加载举报详情…"), "reports", "举报处置");
+    api.admin.report(id).then(function (d) {
+      if (token !== renderToken) return;
+      admState.reportId = id;
+      admState.detail = d;
+      admShell(admReportHtml(d), "reports", "举报处置");
+      bindAdmReportForm(d);
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      if (e && e.status === 403) { admDeniedShell(e); return; }
+      admShell(admError(e), "reports", "举报处置");
+    });
+  }
+
+  function admReportHtml(d) {
+    var t = d.target || {};
+    var pending = d.status === "pending";
+    var targetCard = "";
+    if (t.type === "goods") {
+      targetCard = '<div class="adm-snap">' +
+        (t.cover ? '<div class="adm-thumb">' + imgbox(t.cover, "", t.images || []) + "</div>" : "") +
+        '<div class="adm-row-txt"><b>' + esc(t.title) + "</b>" +
+          "<span>" + esc(t.subtitle) + " · " + esc(t.priceText) + "</span>" +
+          "<span>卖家：" + esc(t.ownerName) + " · " + esc(t.campus) + " · " + esc(t.verifyLabel) + " · 信誉 " + esc(t.reputationText) + "</span>" +
+          "<span>状态：" + esc(t.statusLabel) + (t.ownerBanned ? " · 卖家已封禁" : "") + "</span>" +
+          (t.hasActiveOrder ? '<em class="adm-flag">该商品还有进行中的订单，暂不能下架</em>' : "") +
+        "</div></div>";
+    } else if (t.type === "user") {
+      targetCard = '<div class="adm-snap">' + avatarHtml(t.ownerName, t.ownerId, "lg") +
+        '<div class="adm-row-txt"><b>' + esc(t.title) + "</b>" +
+          "<span>" + esc(t.subtitle) + "</span>" +
+          "<span>信誉：" + esc(t.reputationText) + " · 状态：" + esc(t.statusLabel) + "</span>" +
+        "</div></div>";
+    } else {
+      targetCard = '<div class="adm-snap"><div class="adm-row-txt"><b>' + esc(t.title) + "</b>" +
+        "<span>" + esc(t.subtitle) + "</span>" +
+        "<span>卖家：" + esc(t.ownerName) + (t.ownerBanned ? "（已封禁）" : "") + " · 信誉 " + esc(t.reputationText) + "</span>" +
+      "</div></div>";
+    }
+    var left = '<section class="adm-col"><h3>举报信息 <i>' + esc(d.id) + "</i></h3>" +
+      '<div class="adm-card">' +
+        '<div class="adm-kv"><span>举报人</span><b>' + esc(d.reporterName) + "</b></div>" +
+        '<div class="adm-kv"><span>提交时间</span><b>' + esc(d.atText) + "</b></div>" +
+        '<div class="adm-kv"><span>举报理由</span><b>' + esc(d.reasonLabel) + "</b></div>" +
+        '<div class="adm-kv col"><span>补充说明</span><p>' + esc(d.detail) + "</p></div>" +
+      "</div>" +
+      '<h3 class="adm-sub">同一对象的举报 <i>' + (d.reports || []).length + " 条</i></h3>" +
+      '<div class="adm-card">' + (d.reports || []).map(function (r) {
+        return '<div class="adm-rep-row"><b>' + esc(r.id) + " · " + esc(r.reporterName) + " · " +
+          esc(r.reasonLabel) + " · " + esc(r.statusLabel) + "</b>" +
+          "<span>" + esc(r.detail) + "</span><span>" + esc(r.atText) + "</span></div>";
+      }).join("") + "</div>" +
+      '<h3 class="adm-sub">被举报对象</h3>' +
+      '<div class="adm-card">' + targetCard + "</div>" +
+      '<div class="adm-hist">同类举报累计 <b>' + (t.historyCount || 0) + "</b> 次</div></section>";
+
+    var right;
+    if (!pending) {
+      right = '<section class="adm-col"><h3>已处置结果</h3>' +
+        '<div class="adm-card adm-handled">' +
+          '<div class="adm-kv"><span>状态</span><b>' + esc(d.statusLabel) + "</b></div>" +
+          '<div class="adm-kv"><span>处置动作</span><b>' + esc(d.actionLabel || "—") + "</b></div>" +
+          '<div class="adm-kv"><span>处置人</span><b>' + esc(d.handledByName || "—") + "</b></div>" +
+          '<div class="adm-kv"><span>处置时间</span><b>' + esc(d.handledAtText || "—") + "</b></div>" +
+          '<div class="adm-kv col"><span>理由 / 说明</span><p>' + esc(d.handleNote || "—") + "</p></div>" +
+          '<button class="btn fill" data-nav="#/admin">返回待办台</button>' +
+        "</div></section>";
+    } else {
+      var actions = [
+        ["reject", "仅驳回举报", true, "驳回理由可不填；填了会通知举报人"],
+        ["offShelf", "下架商品", t.type === "goods" && t.canOffShelf,
+          t.type !== "goods" ? "仅举报对象是商品时可用"
+            : (t.hasActiveOrder ? "有进行中订单，暂不能下架" : (t.status === "soldOut" ? "已售出，不能下架" : ""))],
+        ["warn", "警告用户", true, "通知用户并扣 10 信誉分（BR03）"],
+        ["ban", "封禁用户", !t.ownerBanned,
+          t.ownerBanned ? "该用户已被封禁"
+            : "需输入昵称二次确认；有进行中订单会被拒绝（BR17）"]
+      ];
+      right = '<section class="adm-col"><h3>处置面板</h3>' +
+        '<div class="adm-card adm-handle" id="adm-handle" data-rid="' + esc(d.id) +
+          '" data-nick="' + esc(t.ownerNickname || "") + '">' +
+          '<div class="adm-actions">' + actions.map(function (a) {
+            return '<label class="adm-act' + (a[2] ? "" : " dis") + '">' +
+              '<input type="radio" name="adm-act" value="' + a[0] + '"' + (a[2] ? "" : " disabled") + ">" +
+              "<b>" + a[1] + "</b>" + (a[3] ? "<i>" + esc(a[3]) + "</i>" : "") + "</label>";
+          }).join("") + "</div>" +
+          '<div class="field"><label>处置理由（除「仅驳回」外必填）</label>' +
+            '<textarea id="adm-rs-reason" maxlength="300" placeholder="写清处置依据，会通知相关方"></textarea>' +
+            '<div class="emsg" id="adm-rs-reason-err"></div></div>' +
+          '<div class="field" id="adm-rs-banbox" hidden><label>封禁二次确认：输入用户昵称 <b>' +
+            esc(t.ownerNickname || "") + "</b></label>" +
+            '<input id="adm-rs-nick" autocomplete="off" placeholder="完整输入昵称"><div class="emsg"></div></div>' +
+          '<div class="form-msg" id="adm-rs-err" role="status"></div>' +
+          '<button class="btn fill" style="width:100%" id="adm-rs-ok" disabled>提交处置</button>' +
+          '<div style="margin-top:10px;text-align:center"><button class="tb-btn" data-nav="#/admin">返回待办台</button></div>' +
+        "</div></section>";
+    }
+    return '<div class="adm-cols adm-report">' + left + right + "</div>";
+  }
+
+  function bindAdmReportForm(d) {
+    var box = document.getElementById("adm-handle");
+    if (!box) return;
+    var btn = box.querySelector("#adm-rs-ok");
+    var act = "";
+    function sync() {
+      var reason = (box.querySelector("#adm-rs-reason").value || "").trim();
+      var nickOk = act !== "ban" ||
+        (box.querySelector("#adm-rs-nick").value || "").trim() === box.getAttribute("data-nick");
+      btn.disabled = !act || (act !== "reject" && reason.length < 2) || !nickOk;
+      box.querySelector("#adm-rs-banbox").hidden = act !== "ban";
+      box.querySelector("#adm-rs-reason-err").textContent =
+        (act && act !== "reject" && reason.length < 2) ? "该处置需要填写理由（至少 2 个字）" : "";
+    }
+    box.addEventListener("change", function (ev) {
+      if (ev.target.name === "adm-act") { act = ev.target.value; sync(); }
+    });
+    box.addEventListener("input", function (ev) {
+      if (ev.target.id === "adm-rs-reason" || ev.target.id === "adm-rs-nick") sync();
+    });
+    btn.addEventListener("click", function () {
+      var reason = (box.querySelector("#adm-rs-reason").value || "").trim();
+      var nick = (box.querySelector("#adm-rs-nick").value || "").trim();
+      var errBox = box.querySelector("#adm-rs-err");
+      errBox.textContent = "";
+      btn.disabled = true; btn.textContent = "提交中…";
+      api.admin.handleReport(d.id, {
+        action: act, reason: reason || null, confirmNickname: act === "ban" ? nick : null
+      }).then(function () {
+        toast("已处置，已通知相关方");
+        nav("#/admin");
+      }).catch(function (e) {
+        btn.textContent = "提交处置";
+        if (e.status === 409 && !/进行中订单/.test(e.message || "")) {
+          /* 已被他人处置 ≠ 提交失败：重新拉详情，表单转只读，看到处置结果 */
+          toast(e.message || "该举报已被处置");
+          viewAdminReport(d.id);
+        } else {
+          btn.disabled = false;
+          errBox.textContent = e.message || "提交失败，请重试（已填理由保留）";
+        }
+      });
+    });
+  }
+
+  /* ---------- P22 用户管理 ---------- */
+  function viewAdminUsers() {
+    if (!S.me) { nav("#/admin/users"); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    var token = ++renderToken;
+    admShell(blockLoading("正在加载用户列表…"), "users", "用户管理");
+    loadAdmUsers(token);
+  }
+
+  function loadAdmUsers(token) {
+    api.admin.users({ q: admState.userQ || null, status: admState.userFilter || "all" }).then(function (list) {
+      if (token !== renderToken) return;
+      admState.users = list || [];
+      admShell(admUsersHtml(), "users", "用户管理");
+      if (admState.usersSel && admState.users.some(function (u) { return u.id === admState.usersSel; })) {
+        markAdmUserRow(admState.usersSel);
+        loadAdmUserDetail(admState.usersSel);
+      } else {
+        admState.usersSel = null;
+        admState.userDetail = null;
+      }
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      if (e && e.status === 403) { admDeniedShell(e); return; }
+      admShell(admError(e), "users", "用户管理");
+    });
+  }
+
+  function admUsersHtml() {
+    var filters = [["all", "全部"], ["verified", "已认证"], ["notVerified", "未认证"], ["banned", "已封禁"]];
+    var bar = '<div class="adm-toolbar">' +
+      '<div class="adm-search"><input id="adm-q" placeholder="按昵称 / 学号 / 手机号后四位检索" value="' +
+        esc(admState.userQ || "") + '"><button class="btn fill sm" data-adm-search>检索</button></div>' +
+      '<div class="adm-filters">' + filters.map(function (f) {
+        return '<button class="chip' + (admState.userFilter === f[0] ? " on" : "") +
+          '" data-adm-filter="' + f[0] + '">' + f[1] + "</button>";
+      }).join("") + "</div></div>";
+
+    var list;
+    if (!admState.users.length) {
+      if (admState.userQ || (admState.userFilter && admState.userFilter !== "all")) {
+        list = '<div class="adm-empty"><b>没有匹配的用户</b><span>换个关键词，或清空筛选条件再看看</span>' +
+          '<button class="btn ghost sm" data-adm-clear>清空条件</button></div>';
+      } else {
+        list = '<div class="adm-empty"><b>系统中暂无用户</b><span>目前没有任何注册用户</span></div>';
+      }
+    } else {
+      list = '<div class="adm-table">' +
+        '<div class="adm-tr adm-th"><span>用户</span><span>学号 / 校区</span><span>认证</span><span>信誉</span><span>商品</span><span>注册</span></div>' +
+        admState.users.map(function (u) {
+          return '<button class="adm-tr adm-user-row' + (u.banned ? " banned" : "") + (admState.usersSel === u.id ? " on" : "") +
+            '" data-adm-user="' + esc(u.id) + '">' +
+            '<span class="adm-u"><span class="adm-u-av">' + avatarHtml(u.nickname, u.id, "sm") + "</span>" +
+              "<b>" + esc(u.nickname) + (u.banned ? ' <em class="adm-ban-tag">已封禁</em>' : "") + "</b></span>" +
+            "<span>" + esc(u.studentNoMasked) + " · " + esc(u.campus) + "</span>" +
+            "<span>" + esc(u.verifyLabel) + "</span>" +
+            "<span>" + (u.reputation == null ? "—" : esc(u.reputation)) + "</span>" +
+            "<span>" + esc(u.goodsCount) + "</span>" +
+            "<span>" + esc(u.joined) + "</span>" +
+          "</button>";
+        }).join("") + "</div>";
+    }
+    return bar + '<div class="adm-users-layout"><div class="adm-users-list">' + list + "</div>" +
+      '<aside class="adm-user-detail" id="adm-user-detail">' +
+      '<div class="adm-empty"><b>点左侧任意用户</b><span>查看认证信息、信誉、举报记录与封禁状态</span></div></aside></div>';
+  }
+
+  function markAdmUserRow(id) {
+    var rows = document.querySelectorAll("[data-adm-user]");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle("on", rows[i].getAttribute("data-adm-user") === id);
+    }
+  }
+
+  function loadAdmUserDetail(id) {
+    var token = renderToken;
+    api.admin.user(id).then(function (d) {
+      if (token !== renderToken) return;
+      admState.userDetail = d;
+      var box = document.getElementById("adm-user-detail");
+      if (box) { box.innerHTML = admUserDetailHtml(d); }
+    }).catch(function (e) { toast(e.message || "加载用户详情失败"); });
+  }
+
+  function admUserDetailHtml(d) {
+    var u = d.user || {};
+    var reports = d.recentReports || [];
+    var head = '<div class="adm-snap">' + avatarHtml(u.nickname, u.id, "lg") +
+      '<div class="adm-row-txt"><b>' + esc(u.nickname) + "</b>" +
+        "<span>" + esc(u.campus) + " · " + esc(u.verifyLabel) + (u.banned ? " · 已封禁" : "") + "</span>" +
+      "</div></div>";
+    var rows = [
+      ["学号", d.studentNo || "—"], ["手机号", u.phoneMasked || "—"],
+      ["校区", u.campus || "—"], ["注册日期", u.joined || "—"],
+      ["信誉", u.reputation == null ? "未录入（新同学）" : u.reputation + " 分 · " + (u.level || "")],
+      ["商品数", String(u.goodsCount || 0)],
+      ["被举报次数", String(u.reportCount || 0)],
+      ["进行中订单数", (u.activeOrders || 0) + " 笔（仅数量，管理员不查看订单内容）"]
+    ].map(function (r) {
+      return '<div class="adm-kv"><span>' + r[0] + "</span><b>" + esc(r[1]) + "</b></div>";
+    }).join("");
+    var repHtml = reports.length
+      ? reports.map(function (r) {
+          return '<div class="adm-rep-row"><b>' + esc(r.id) + " · " + esc(r.targetLabel) + " · " +
+            esc(r.reasonLabel) + " · " + esc(r.statusLabel) + "</b>" +
+            "<span>" + esc(r.detail) + "</span><span>" + esc(r.atText) + "</span></div>";
+        }).join("")
+      : '<div class="adm-empty sm"><b>暂无被举报记录</b></div>';
+    var banBlock;
+    if (u.banned) {
+      banBlock = '<div class="adm-ban-info"><b>该用户已被封禁</b>' +
+        "<span>封禁人：" + esc(u.bannedByName || "—") + " · " + esc(u.bannedAtText || "—") + "</span>" +
+        "<span>理由：" + esc(u.banReason || "—") + "</span></div>" +
+        '<button class="btn ghost sm" data-adm-unban="' + esc(u.id) + '">解禁</button>';
+    } else {
+      banBlock = '<div class="adm-ban-info"><b>账号正常</b><span>封禁前会校验进行中订单数（BR17）</span></div>' +
+        '<button class="btn sm fill danger" data-adm-ban="' + esc(u.id) + '">封禁</button>';
+    }
+    return head +
+      '<div class="adm-card adm-user-kv">' + rows + "</div>" +
+      '<h4 class="adm-sub2">最近被举报记录</h4><div class="adm-card">' + repHtml + "</div>" +
+      '<div class="adm-ban-block">' + banBlock + "</div>";
+  }
+
+  function admBanModal(u) {
+    if (!u) return;
+    var mask = el('<div class="modal-mask" data-closable="1"></div>');
+    mask.innerHTML = '<div class="modal"><h3>封禁用户「' + esc(u.nickname) + '」？</h3>' +
+      '<div class="m-sub">封禁后该用户无法登录和交易，名下所有未售出商品<b>一并下架</b>；' +
+      "<b>有进行中的订单时会被拒绝</b>（BR17）。解禁后商品需其自行重新上架。</div>" +
+      '<div class="field"><label>封禁理由（2—200 字）</label>' +
+      '<textarea id="adm-ban-reason" maxlength="200" placeholder="写清违规事实与依据"></textarea>' +
+      '<div class="emsg" id="adm-ban-reason-err"></div></div>' +
+      '<div class="field"><label>输入用户昵称以确认：<b>' + esc(u.nickname) + "</b></label>" +
+      '<input id="adm-ban-nick" autocomplete="off" placeholder="完整输入用户昵称"><div class="emsg"></div></div>' +
+      '<div class="form-msg" id="adm-ban-err" role="status"></div>' +
+      '<button class="btn fill danger" style="width:100%" id="adm-ban-ok" disabled>确认封禁</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    function sync() {
+      var ok = (mask.querySelector("#adm-ban-nick").value || "").trim() === u.nickname;
+      mask.querySelector("#adm-ban-ok").disabled = !ok;
+    }
+    mask.querySelector("#adm-ban-nick").addEventListener("input", sync);
+    mask.querySelector("#adm-ban-ok").addEventListener("click", function () {
+      var btn = this;
+      var reason = (mask.querySelector("#adm-ban-reason").value || "").trim();
+      var errBox = mask.querySelector("#adm-ban-err");
+      if (reason.length < 2) { errBox.textContent = "请填写封禁理由（至少 2 个字）"; return; }
+      errBox.textContent = "";
+      btn.disabled = true; btn.textContent = "封禁中…";
+      api.admin.banUser(u.id, { reason: reason, confirmNickname: u.nickname }).then(function (d) {
+        mask.remove();
+        toast("已封禁「" + u.nickname + "」，名下商品已下架");
+        admState.userSel = u.id;
+        admState.usersSel = u.id;
+        admState.userDetail = d;
+        loadAdmUsers(renderToken);
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = "确认封禁";
+        errBox.textContent = e.message || "封禁失败，请重试";
+      });
+    });
+  }
+
+  function admUnbanModal(u) {
+    if (!u) return;
+    var mask = el('<div class="modal-mask" data-closable="1"></div>');
+    mask.innerHTML = '<div class="modal"><h3>解除「' + esc(u.nickname) + '」的封禁？</h3>' +
+      '<div class="m-sub">解禁后该用户可以重新登录；其名下商品<b>不会自动恢复上架</b>，需要用户自己操作。</div>' +
+      '<div class="form-msg" id="adm-unban-err" role="status"></div>' +
+      '<button class="btn fill" style="width:100%" id="adm-unban-ok">确认解禁</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.querySelector("#adm-unban-ok").addEventListener("click", function () {
+      var btn = this;
+      btn.disabled = true; btn.textContent = "解禁中…";
+      api.admin.unbanUser(u.id).then(function (d) {
+        mask.remove();
+        toast("已解除封禁，商品需用户自行重新上架");
+        admState.usersSel = u.id;
+        admState.userDetail = d;
+        loadAdmUsers(renderToken);
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = "确认解禁";
+        mask.querySelector("#adm-unban-err").textContent = e.message || "解禁失败，请重试";
+      });
+    });
+  }
+
   function route() {
     stopChatPoll();   // 离开聊天页就停轮询；进入会话时 renderChat 会重新启动
     var h = location.hash || "#/home";
@@ -3421,6 +3968,9 @@
       if (ME_PAGES[meSub]) viewMeSub(meSub);
       else { history.replaceState(null, "", "#/me"); route(); }   // 拼错的子路径回总览
     }
+    else if (h === "#/admin") viewAdminTodos();
+    else if (h.indexOf("#/admin/reports/") === 0) viewAdminReport(h.slice(16));
+    else if (h === "#/admin/users") viewAdminUsers();
     else if (h === "#/publish") viewPublish();
     else if (h.indexOf("#/edit/") === 0) { ui.editId = h.slice(7); ui.editData = null; viewPublish(); }
     else if (h === "#/messages") viewMessages();
@@ -3654,6 +4204,37 @@
 
     var bgOrder = e.target.closest("[data-bargain-order]");
     if (bgOrder) { nav("#/goods/" + bgOrder.getAttribute("data-gid")); return; }
+
+    /* ---- 管理端交互（P20—P22） ---- */
+    var arEl = e.target.closest("[data-adm-review]");
+    if (arEl) { admReviewClick(arEl); return; }
+    var ausEl = e.target.closest("[data-adm-user]");
+    if (ausEl) {
+      admState.usersSel = ausEl.getAttribute("data-adm-user");
+      markAdmUserRow(admState.usersSel);
+      loadAdmUserDetail(admState.usersSel);
+      return;
+    }
+    if (e.target.closest("[data-adm-search]")) {
+      admState.userQ = (document.getElementById("adm-q").value || "").trim();
+      viewAdminUsers();
+      return;
+    }
+    if (e.target.closest("[data-adm-clear]")) {
+      admState.userQ = ""; admState.userFilter = "all";
+      viewAdminUsers();
+      return;
+    }
+    var affEl = e.target.closest("[data-adm-filter]");
+    if (affEl) {
+      admState.userFilter = affEl.getAttribute("data-adm-filter");
+      viewAdminUsers();
+      return;
+    }
+    var abnEl = e.target.closest("[data-adm-ban]");
+    if (abnEl) { admBanModal(admState.userDetail && admState.userDetail.user); return; }
+    var aubEl = e.target.closest("[data-adm-unban]");
+    if (aubEl) { admUnbanModal(admState.userDetail && admState.userDetail.user); return; }
 
     var actEl = e.target.closest("[data-act]");
     if (actEl) { act(actEl.getAttribute("data-act"), actEl); return; }

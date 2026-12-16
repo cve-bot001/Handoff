@@ -35,14 +35,16 @@ public class OrderService {
     private final UserRepository users;
     private final AuthService auth;
     private final MeRepository me;
+    private final RiskControl risk;
 
     public OrderService(OrderRepository orders, GoodsRepository goods, UserRepository users,
-                        AuthService auth, MeRepository me) {
+                        AuthService auth, MeRepository me, RiskControl risk) {
         this.orders = orders;
         this.goods = goods;
         this.users = users;
         this.auth = auth;
         this.me = me;
+        this.risk = risk;
     }
 
     // ---------------- 下单 ----------------
@@ -185,6 +187,11 @@ public class OrderService {
         }
         String target = o.buyerId().equals(userId) ? o.sellerId() : o.buyerId();
         String text = req.text() == null ? "" : req.text().trim();
+        // 风控（S30 异常验收）：评价含违规/辱骂内容直接拦截，并点出命中的词
+        String bad = risk.violationIn(text);
+        if (bad != null) {
+            throw BizException.badRequest("评价内容包含违规信息「" + bad + "」，请修改后再提交");
+        }
         me.insertReview(orderId, target, userId, req.stars(), text);
         me.addCredit(target, "收到评价（订单 " + orderId + "）", 2);
         me.addReputation(target, 2);

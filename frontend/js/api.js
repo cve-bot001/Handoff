@@ -156,6 +156,27 @@
       feedback: function (text) { return request("POST", "/api/me/feedback", { text: text }); }
     },
 
+    /* ---------- 管理端（P20—P22，仅内置管理员；普通用户请求一律 403） ---------- */
+    admin: {
+      todos: function () { return request("GET", "/api/admin/todos"); },
+      reviewGoods: function (id, approve, reason) {
+        return request("POST", "/api/admin/goods/" + encodeURIComponent(id) + "/review",
+          { approve: !!approve, reason: reason || null });
+      },
+      report: function (id) { return request("GET", "/api/admin/reports/" + encodeURIComponent(id)); },
+      handleReport: function (id, payload) {
+        return request("POST", "/api/admin/reports/" + encodeURIComponent(id) + "/handle", payload);
+      },
+      users: function (params) { return request("GET", "/api/admin/users" + query(params)); },
+      user: function (id) { return request("GET", "/api/admin/users/" + encodeURIComponent(id)); },
+      banUser: function (id, payload) {
+        return request("POST", "/api/admin/users/" + encodeURIComponent(id) + "/ban", payload);
+      },
+      unbanUser: function (id) {
+        return request("POST", "/api/admin/users/" + encodeURIComponent(id) + "/unban", {});
+      }
+    },
+
     /* ---------- 用户与求购 ---------- */
     userCredit: function (id) { return request("GET", "/api/users/" + encodeURIComponent(id) + "/credit"); },
     wants: function () { return request("GET", "/api/wants"); },
