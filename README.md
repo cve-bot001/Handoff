@@ -15,6 +15,8 @@
 
 **设计语言**：Neo-brutalism「纸面 ＋ 墨黑描边 ＋ 硬投影 ＋ 贴纸黄」，独立主题层，删一行 `<link>` 即回到青绿版
 
+**市场调研**：[`docs/reports/market-research.md`](docs/reports/market-research.md) —— 闲鱼／转转／爱回收／多抓鱼／校园私域拆解，以及本项目的参考来源与创新点（答辩可引用）
+
 ---
 
 ## 一、怎么跑起来
@@ -124,7 +126,7 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 │  │  └─ pages/               P01—P22 逐页规格（22 份）
 │  ├─ api/api-contract.md     接口契约（前后端唯一口径）
 │  ├─ standards/              Commit 规范 / 前后端代码规范 / 日志规范
-│  └─ reports/                导航审查报告 / 图片素材来源
+│  └─ reports/                市场调研（闲鱼等平台拆解＋参考与创新）/ 导航审查 / 图片素材来源 / 版本说明
 ├─ frontend/                  前端（无构建，纯静态，由后端托管）
 │  ├─ index.html
 │  ├─ favicon.svg
