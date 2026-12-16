@@ -40,6 +40,11 @@ CREATE TABLE `users` (
   `notify_order`   TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '订单动态通知开关',
   `notify_system`  TINYINT(1)  NOT NULL DEFAULT 1 COMMENT '系统通知开关',
   `phone_visibility` VARCHAR(16) NOT NULL DEFAULT 'deal' COMMENT '手机号可见范围：deal/campus/none',
+  `role`          VARCHAR(16)  NOT NULL DEFAULT 'user' COMMENT 'user / admin（内置管理员，BR16，不进普通注册流程）',
+  `banned`        TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否被封禁（BR17）',
+  `ban_reason`    VARCHAR(200) NULL     COMMENT '封禁理由',
+  `banned_at`     DATETIME     NULL     COMMENT '封禁时间',
+  `banned_by`     VARCHAR(8)   NULL     COMMENT '处置的管理员编号',
   `created_at`    DATETIME     NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_users_campus` (`campus`)
@@ -95,6 +100,7 @@ CREATE TABLE `goods` (
   `description` VARCHAR(600)  NULL,
   `photo_left`  INT           NULL COMMENT '待补图剩余小时（演示态用）',
   `off_shelf_at` DATETIME     NULL COMMENT '下架时间（曾下架徽章用）',
+  `audit_note`  VARCHAR(200)  NULL COMMENT '审核/风控备注：风控命中原因或审核驳回理由',
   `created_at`  DATETIME      NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_goods_cat_status` (`cat_id`,`status`),
@@ -229,10 +235,11 @@ CREATE TABLE `feedback` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='问题反馈（本版只做提交与留档）';
 
 -- ------------------------------------------------------------
--- 举报（用户侧入口；管理端 P20—P22 本版不做，只入库留档）
+-- 举报（用户侧入口 ＋ 管理端 P21 处置）
 --   target_type: goods / order / user
 --   reason:      fake / offsitePay / harassment / prohibited / other
---   status:      pending / handled / rejected（本版不会流转，留给管理端）
+--   status:      pending / handled / rejected
+--   action:      reject / offShelf / warn / ban（管理员处置动作，留痕）
 -- ------------------------------------------------------------
 DROP TABLE IF EXISTS `report`;
 CREATE TABLE `report` (
@@ -243,11 +250,16 @@ CREATE TABLE `report` (
   `reason`       VARCHAR(24)  NOT NULL COMMENT '原因分类',
   `detail`       VARCHAR(300) NOT NULL COMMENT '情况说明',
   `status`       VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT 'pending/handled/rejected',
+  `action`       VARCHAR(16)  NULL     COMMENT '管理员处置动作：reject/offShelf/warn/ban',
+  `handle_note`  VARCHAR(300) NULL     COMMENT '处置理由/说明',
+  `handled_by`   VARCHAR(8)   NULL     COMMENT '处置管理员编号',
+  `handled_at`   DATETIME     NULL     COMMENT '处置时间',
   `created_at`   DATETIME     NOT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_report_reporter` (`reporter_id`),
-  KEY `idx_report_target` (`target_type`,`target_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='举报（用户提交，管理端未接入）';
+  KEY `idx_report_target` (`target_type`,`target_id`),
+  KEY `idx_report_status` (`status`,`target_type`,`target_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='举报（用户提交，管理端处置留痕）';
 
 DROP TABLE IF EXISTS `want`;
 CREATE TABLE `want` (

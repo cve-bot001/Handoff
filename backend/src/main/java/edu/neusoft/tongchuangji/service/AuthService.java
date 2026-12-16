@@ -74,6 +74,12 @@ public class AuthService {
             // 手机号不存在与密码错误给同一句提示：不给撞库者额外的信息
             throw new BizException(ErrorCodes.BAD_CREDENTIAL, "手机号或密码不对", HttpStatus.UNAUTHORIZED);
         }
+        // BR17：被封禁的账号不能登录（密码正确也不放行，单独说清原因）
+        if (u.banned()) {
+            throw new BizException(ErrorCodes.ACCOUNT_BANNED,
+                    "账号已被封禁：" + (u.banReason() == null ? "违反平台规则" : u.banReason()),
+                    HttpStatus.FORBIDDEN);
+        }
 
         loginFails.remove(key);
         return view(u.id());
@@ -112,7 +118,9 @@ public class AuthService {
                 u.reputation(), u.levelLabel(),
                 PhoneMask.mask(u.phone()),
                 u.joined() == null ? "" : u.joined().toString(),
-                u.grade(), u.major(), u.studentNo(), u.online(), stats);
+                u.grade(), u.major(), u.studentNo(), u.online(), stats,
+                u.role() == null ? "user" : u.role(), u.banned(),
+                u.banned() ? u.banReason() : null);
     }
 
     public UserView.Brief brief(String userId) {
@@ -134,6 +142,11 @@ public class AuthService {
     /** 需要「已认证」才能做的事（发布、私聊、下单）统一走这里，避免各处重复判断 */
     public UserRepository.UserRow requireVerified(String userId) {
         UserRepository.UserRow u = users.findById(userId).orElseThrow(BizException::unauthorized);
+        if (u.banned()) {
+            throw new BizException(ErrorCodes.ACCOUNT_BANNED,
+                    "账号已被封禁：" + (u.banReason() == null ? "违反平台规则" : u.banReason()),
+                    HttpStatus.FORBIDDEN);
+        }
         if (!"verified".equals(u.verifyStatus())) {
             throw BizException.forbidden("先完成学生认证，才能发布商品和私聊");
         }

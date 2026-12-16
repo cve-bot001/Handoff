@@ -9,6 +9,7 @@ import edu.neusoft.tongchuangji.dto.UserView;
 import edu.neusoft.tongchuangji.dto.WantView;
 import edu.neusoft.tongchuangji.repository.GoodsRepository;
 import edu.neusoft.tongchuangji.repository.MeRepository;
+import edu.neusoft.tongchuangji.repository.OrderRepository;
 import edu.neusoft.tongchuangji.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,15 +29,18 @@ public class MeService {
     private final AuthService auth;
     private final GoodsService goodsService;
     private final ChatService chat;
+    private final OrderRepository orders;
 
     public MeService(MeRepository me, UserRepository users, GoodsRepository goods,
-                     AuthService auth, GoodsService goodsService, ChatService chat) {
+                     AuthService auth, GoodsService goodsService, ChatService chat,
+                     OrderRepository orders) {
         this.me = me;
         this.users = users;
         this.goods = goods;
         this.auth = auth;
         this.goodsService = goodsService;
         this.chat = chat;
+        this.orders = orders;
     }
 
     /** 个人中心首屏：一次把用户、四个数字、通知都取回来 */
@@ -144,7 +148,7 @@ public class MeService {
         me.insertFeedback(userId, req.text().trim());
     }
 
-    // ---------------- 举报（用户侧提交，管理端未接入） ----------------
+    // ---------------- 举报（用户侧提交，管理端 P21 处置） ----------------
 
     private static final Map<String, String> REPORT_REASONS = Map.of(
             "fake", "虚假描述 / 货不对板",
@@ -172,7 +176,38 @@ public class MeService {
         if (!REPORT_REASONS.containsKey(req.reason())) {
             throw BizException.badRequest("举报原因不在可选范围内");
         }
-        me.insertReport(userId, req.targetType(), req.targetId(), req.reason(), req.detail().trim());
+        // 被举报对象必须真实存在、且不能是自己（S31）；重复举报同一对象且仍在处理中 → 409
+        String type = req.targetType();
+        String targetId = req.targetId();
+        if ("goods".equals(type)) {
+            GoodsRepository.GoodsRow g = goods.findById(targetId)
+                    .orElseThrow(() -> BizException.notFound("要举报的商品不存在"));
+            if ("deleted".equals(g.status())) {
+                throw BizException.notFound("要举报的商品不存在");
+            }
+            if (g.sellerId().equals(userId)) {
+                throw BizException.badRequest("不能举报自己发布的商品");
+            }
+        } else if ("order".equals(type)) {
+            OrderRepository.OrderRow o = orders.findById(targetId)
+                    .orElseThrow(() -> BizException.notFound("要举报的订单不存在"));
+            if (!o.buyerId().equals(userId) && !o.sellerId().equals(userId)) {
+                throw BizException.forbidden("只能举报自己参与的订单");
+            }
+        } else {
+            UserRepository.UserRow u = users.findById(targetId)
+                    .orElseThrow(() -> BizException.notFound("要举报的用户不存在"));
+            if (u.id().equals(userId)) {
+                throw BizException.badRequest("不能举报自己");
+            }
+            if ("admin".equals(u.role())) {
+                throw BizException.badRequest("不能举报平台管理员");
+            }
+        }
+        if (me.hasPendingReport(userId, type, targetId)) {
+            throw BizException.conflict("你已举报过该对象，正在处理中，请耐心等待结果");
+        }
+        me.insertReport(userId, type, targetId, req.reason(), req.detail().trim());
     }
 
     public List<ReportItem> myReports(String userId) {

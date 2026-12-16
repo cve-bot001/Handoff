@@ -21,7 +21,7 @@ public class GoodsRepository {
     public record GoodsRow(String id, String title, String catId, String tag, BigDecimal price,
                            String sellerId, String status, String cover, String images, int views, int asks,
                            String description, Integer photoLeft, LocalDateTime offShelfAt,
-                           LocalDateTime createdAt) {
+                           LocalDateTime createdAt, String auditNote) {
     }
 
     public record SpecRow(String fieldKey, String fieldLabel, String fieldValue, int sort) {
@@ -29,7 +29,7 @@ public class GoodsRepository {
 
     private static final String COLS =
             "id,title,cat_id,tag,price,seller_id,status,cover,images,views,asks,description,photo_left,"
-                    + "off_shelf_at,created_at";
+                    + "off_shelf_at,created_at,audit_note";
 
     private static final RowMapper<GoodsRow> MAPPER = (rs, i) -> map(rs);
 
@@ -58,7 +58,8 @@ public class GoodsRepository {
                 rs.getString("status"), rs.getString("cover"), rs.getString("images"),
                 rs.getInt("views"), rs.getInt("asks"), rs.getString("description"), pl,
                 off == null ? null : off.toLocalDateTime(),
-                created == null ? null : created.toLocalDateTime());
+                created == null ? null : created.toLocalDateTime(),
+                rs.getString("audit_note"));
     }
 
     public Optional<GoodsRow> findById(String id) {
@@ -104,8 +105,8 @@ public class GoodsRepository {
             args.add(like);
         }
         if (statuses == null || statuses.isEmpty()) {
-            // 已下架不进广场；已删除（软删）连卖家自己也不该再看到
-            where.append(" AND status NOT IN ('offShelf','deleted')");
+            // 已下架/已删除/待审核不进广场（待审核的东西还没通过人工复核，不能先给人看）
+            where.append(" AND status NOT IN ('offShelf','deleted','pendingReview')");
         } else {
             where.append(" AND status IN ("
                     + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")");
@@ -148,10 +149,23 @@ public class GoodsRepository {
     public void insert(GoodsRow g) {
         jdbc.update("""
                 INSERT INTO goods(id,title,cat_id,tag,price,seller_id,status,cover,images,views,asks,
-                                  description,photo_left,created_at)
-                VALUES(?,?,?,?,?,?,?,?,?,0,0,?,?,NOW())
+                                  description,photo_left,created_at,audit_note)
+                VALUES(?,?,?,?,?,?,?,?,?,0,0,?,?,NOW(),?)
                 """, g.id(), g.title(), g.catId(), g.tag(), g.price(), g.sellerId(), g.status(),
-                g.cover(), g.images(), g.description(), g.photoLeft());
+                g.cover(), g.images(), g.description(), g.photoLeft(), g.auditNote());
+    }
+
+    /** 同类商品价格样本（给风控的「异常低价」规则算中位价用；排除下架/删除/待审核与 0 元赠送） */
+    public List<BigDecimal> pricesOfCategory(String catId) {
+        return jdbc.query("SELECT price FROM goods WHERE cat_id=? AND price > 0 "
+                        + "AND status NOT IN ('deleted','pendingReview')",
+                (rs, i) -> rs.getBigDecimal("price"), catId);
+    }
+
+    /** 进入/回到待审核：清掉补图倒计时与下架时间，审核不通过再落到已下架 */
+    public int moveToPendingReview(String id, String note) {
+        return jdbc.update("UPDATE goods SET status='pendingReview', audit_note=?, photo_left=NULL, "
+                + "off_shelf_at=NULL WHERE id=?", note, id);
     }
 
     /** 覆盖写整组商品图（发布与补图都走这里；JSON 由服务层用 ObjectMapper 序列化，别手拼） */

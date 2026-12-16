@@ -17,6 +17,7 @@ public final class Labels {
             case "soldOut" -> "已售出";
             case "offShelf" -> "已下架";
             case "needPhoto" -> "待补图";
+            case "pendingReview" -> "待审核";
             default -> s;
         };
     }

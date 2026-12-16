@@ -39,6 +39,12 @@ public class AuthInterceptor implements HandlerInterceptor {
     @Value("${app.session-user-key}")
     private String sessionKey;
 
+    private final edu.neusoft.tongchuangji.repository.UserRepository users;
+
+    public AuthInterceptor(edu.neusoft.tongchuangji.repository.UserRepository users) {
+        this.users = users;
+    }
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
         Object uid = request.getSession(false) == null
@@ -49,7 +55,15 @@ public class AuthInterceptor implements HandlerInterceptor {
             throw BizException.unauthorized();
         }
         if (uid != null) {
-            request.setAttribute(ATTR_UID, uid.toString());
+            String userId = uid.toString();
+            // BR17：封禁即时生效——已登录的会话也不能继续操作（解禁后无需重新登录即可恢复）
+            var u = users.findById(userId).orElse(null);
+            if (u != null && u.banned()) {
+                throw new BizException(edu.neusoft.tongchuangji.common.ErrorCodes.ACCOUNT_BANNED,
+                        "账号已被封禁：" + (u.banReason() == null ? "违反平台规则" : u.banReason()),
+                        org.springframework.http.HttpStatus.FORBIDDEN);
+            }
+            request.setAttribute(ATTR_UID, userId);
         }
         return true;
     }

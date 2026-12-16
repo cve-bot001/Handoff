@@ -186,8 +186,7 @@ public final class Requests {
     }
 
     /**
-     * 举报（P21 的用户侧入口）。
-     * 管理端本版不做，所以只落到 report 表留档，状态恒为 pending。
+     * 举报（P21 的用户侧入口）：落 report 表待处理，由管理端（P20/P21）处置。
      */
     public record Report(
             @NotBlank(message = "缺少举报对象类型")
@@ -202,5 +201,31 @@ public final class Requests {
             @NotBlank(message = "请说明具体情况")
             @Size(min = 5, max = 300, message = "情况说明 5—300 字")
             String detail) {
+    }
+
+    /** 管理端 P20：审核商品（通过 / 驳回；驳回必须给理由） */
+    public record ReviewGoods(
+            @NotNull(message = "请选择通过或驳回")
+            Boolean approve,
+            @Size(max = 200, message = "驳回原因最多 200 字")
+            String reason) {
+    }
+
+    /** 管理端 P21：处置举报（reject / offShelf / warn / ban） */
+    public record HandleReport(
+            @NotBlank(message = "请选择处置动作")
+            String action,
+            @Size(max = 300, message = "处置理由最多 300 字")
+            String reason,
+            String confirmNickname) {
+    }
+
+    /** 管理端 P22：封禁用户（必须手输昵称二次确认） */
+    public record BanUser(
+            @NotBlank(message = "请填写封禁理由")
+            @Size(min = 2, max = 200, message = "封禁理由 2—200 字")
+            String reason,
+            @NotBlank(message = "请输入用户昵称以确认封禁")
+            String confirmNickname) {
     }
 }

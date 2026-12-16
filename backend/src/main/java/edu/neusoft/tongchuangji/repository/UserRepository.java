@@ -22,12 +22,14 @@ public class UserRepository {
     public record UserRow(String id, String nickname, String campus, String verifyStatus,
                           Integer reputation, String levelLabel, String phone, LocalDate joined,
                           String passwordHash, String grade, String major, String studentNo,
-                          boolean online, LocalDateTime createdAt) {
+                          boolean online, LocalDateTime createdAt,
+                          String role, boolean banned, String banReason, LocalDateTime bannedAt,
+                          String bannedBy) {
     }
 
     private static final String COLS =
             "id,nickname,campus,verify_status,reputation,level_label,phone,joined,password_hash,"
-                    + "grade,major,student_no,online,created_at";
+                    + "grade,major,student_no,online,created_at,role,banned,ban_reason,banned_at,banned_by";
 
     private static final RowMapper<UserRow> MAPPER = (rs, i) -> map(rs);
 
@@ -42,6 +44,7 @@ public class UserRepository {
         Integer reputation = rs.wasNull() ? null : rep;
         Date joined = rs.getDate("joined");
         Timestamp created = rs.getTimestamp("created_at");
+        Timestamp bannedAt = rs.getTimestamp("banned_at");
         return new UserRow(
                 rs.getString("id"),
                 rs.getString("nickname"),
@@ -56,7 +59,12 @@ public class UserRepository {
                 rs.getString("major"),
                 rs.getString("student_no"),
                 rs.getBoolean("online"),
-                created == null ? null : created.toLocalDateTime());
+                created == null ? null : created.toLocalDateTime(),
+                rs.getString("role"),
+                rs.getBoolean("banned"),
+                rs.getString("ban_reason"),
+                bannedAt == null ? null : bannedAt.toLocalDateTime(),
+                rs.getString("banned_by"));
     }
 
     public Optional<UserRow> findById(String id) {

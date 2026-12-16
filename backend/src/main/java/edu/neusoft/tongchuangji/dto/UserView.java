@@ -9,7 +9,8 @@ package edu.neusoft.tongchuangji.dto;
  */
 public record UserView(String id, String nickname, String campus, String verify, String verifyLabel,
                        Integer reputation, String level, String phone, String joined,
-                       String grade, String major, String studentNo, boolean online, Stats stats) {
+                       String grade, String major, String studentNo, boolean online, Stats stats,
+                       String role, boolean banned, String banReason) {
 
     /** 个人中心/卖家主页上的四个小数字 */
     public record Stats(int onSale, int sold, int favorites, int reviews, int doneOrders) {
