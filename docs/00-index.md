@@ -37,8 +37,10 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [market-research.md](reports/market-research.md) | 市场调研：闲鱼/转转/爱回收/多抓鱼/校园私域拆解，Handoff 的参考与创新（答辩可直接引用） |
 | [navigation-review.md](reports/navigation-review.md) | 导航与返回行为审查 |
 | [image-sources.md](reports/image-sources.md) | 图片素材来源与授权 |
+| [release-notes.md](reports/release-notes.md) | 版本说明与验证结果 |
 
 ## 读文档的顺序（给新同学）
 
