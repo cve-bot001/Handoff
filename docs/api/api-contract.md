@@ -112,7 +112,7 @@
 | POST | `/api/me/favorites/{goodsId}` | 是 | `{favorited}` | 收藏/取消收藏开关，返回切换后的状态，前端不用自己猜 |
 | GET | `/api/me/notices` | 是 | `[Notice{id,text,read,atText}]` | |
 | POST | `/api/me/notices/read` | 是 | `null` | 全部标记已读 |
-| POST | `/api/me/reports` | 是 | `{targetType, targetId, reason, detail}` | `null` | 举报（商品/订单/用户）。`reason` ∈ fake/offsitePay/harassment/prohibited/other；落 `report` 表，状态恒为 `pending`（管理端本版不做） |
+| POST | `/api/me/reports` | 是 | `{targetType, targetId, reason, detail}` | `null` | 举报（商品/订单/用户）。`reason` ∈ fake/offsitePay/harassment/prohibited/other；对象须存在且不能是自己/自己未参与的订单；**同一人对同一对象已有待处理举报 → 409**（S31）；落 `report` 表待处理，由管理端 P21 处置 |
 | GET | `/api/me/reports` | 是 | — | `[ReportItem]` | 我提交过的举报与状态（待处理/已处理/已驳回） |
 | GET | `/api/me/credit` | 是 | `CreditView{user(Brief), reputation, level, ledger[], reviews[], note}` | **user 用 Brief，不是数据库行对象**——行对象带着 `password_hash`，直接返回等于把散列发给前端（已修的泄漏点） |
 | GET | `/api/users/{id}/credit` | 否 | `CreditView` | 看别人的信誉页（卖家主页用），访客可读 |
@@ -122,6 +122,33 @@
 **`MeView.Notice`**：`{id, text, read, atText}`
 **`CreditView.CreditItem`**：`{item, delta, atText}`　**`ReviewItem`**：`{fromId, fromName, fromCampus, stars, text, atText}`
 **`WantView`**：`{id, title, rangeMin, rangeMax, rangeText, byUserId, byName, byCampus, responders, open, createdAtText, mine}`
+
+---
+
+## 六之二、管理端 `/api/admin`（仅内置管理员，BR16）
+
+所有接口都要登录且 `users.role='admin'`；**访客 401，普通用户 403 且 `data=null`**（服务端判定，不靠前端藏入口）。
+内置账号：`A01 / 13000000000 / 123456`（种子内置，不进普通注册流程）。
+
+| 方法 | 路径 | 入参 | 返回 data | 说明 |
+|---|---|---|---|---|
+| GET | `/api/admin/todos` | — | `{pendingGoods[], pendingReports[]}` | 待审核商品 ＋ 待处理举报；同一对象多条待处理举报**合并为一条**并带 `count` |
+| POST | `/api/admin/goods/{id}/review` | `{approve, reason?}` | `null` | 通过/驳回；驳回必须给 `reason`（≥2 字，`data.reason` 点名）；只能审 `pendingReview`，否则 409；通过后有图→在售、无图→待补图重新计 72h；结果通知卖家 |
+| GET | `/api/admin/reports/{id}` | — | `ReportDetail` | 举报详情：同对象全部举报 `reports[]`、被举报对象 `target{...}`（含 `historyCount` 累计被举报次数、`canOffShelf`）、已处置结果（`actionLabel/handledByName/handledAtText/handleNote`） |
+| POST | `/api/admin/reports/{id}/handle` | `{action, reason?, confirmNickname?}` | `null` | `action` ∈ `reject/offShelf/warn/ban`；除 reject 外 reason 必填（≥2 字）；**已被处置 → 409**（不重复生效）；同对象其他待处理举报一起结案；`offShelf` 仅限商品且商品有进行中订单 → 409；`warn` 扣 10 信誉分并写流水；`ban` 需 `confirmNickname` 匹配且对象有进行中订单 → 409（`data.activeOrders`）；结果通知所有举报人与被处置人 |
+| GET | `/api/admin/users` | `?q=&status=` | `[AdminUser]` | `q` 匹配昵称/学号/手机号；`status` ∈ `all/verified/notVerified/banned`；不含管理员账号；无匹配返回空数组 |
+| GET | `/api/admin/users/{id}` | — | `AdminUserDetail{user, studentNo, recentReports[]}` | 详情侧栏：学号（列表掩码为 `studentNoMasked`）、手机号掩码、信誉、商品数、被举报次数、进行中订单数（仅数量，BR16） |
+| POST | `/api/admin/users/{id}/ban` | `{reason, confirmNickname}` | `AdminUserDetail` | 须手输昵称确认；有进行中订单 → 409 并点名笔数（`data.activeOrders=N`，BR17）；成功后名下未售出商品一并下架并通知用户 |
+| POST | `/api/admin/users/{id}/unban` | — | `AdminUserDetail` | 解禁并通知；**商品不自动恢复上架** |
+
+**风控相关字段（2026-12-16）**
+
+- `GoodsCard` 新增 `auditNote`（风控命中原因 / 驳回理由，可空）；商品 `status` 新增 `pendingReview`（待审核，**不进公开商品流与搜索**）。
+- `GoodsCard.Detail` 新增 `riskTip`（异常低价提示，正常为 null）。
+- `GET /api/conversations/{id}/messages` 返回新增 `riskHint`（会话出现站外引流/私下转账词时非空；**消息仍正常发送，不拦截**，S33）。
+- 发布/编辑商品：违规词 / 站外引流词 / 异常低价（< 同类中位价 10%，0 元赠送与样本不足 3 件不判）→ 进入 `pendingReview`；
+  编辑或「重新上架」不会绕过审核；评价含违规/辱骂词 → 400 并点出命中词（S30）。
+- 被封禁账号（`users.banned=1`）：登录返回 403 + 原因；已登录会话的任何接口请求同样 403（拦截器校验，解禁后恢复）。
 
 ---
 
@@ -137,6 +164,8 @@
 | 40102—40107 | **已随验证码登录移除**（2026-10-19）：原验证码过期/填错/未获取/重发过频/未注册/已用过的业务码不再使用 |
 | 40200 | 模拟支付失败（HTTP 402，`data` 带请求号） |
 | 40300 / 40301 / 40302 | 不是主人 / 未完成学生认证 / 不是会话或订单的参与方 |
+| 40303 / 40304 | 不是内置管理员（管理端）/ 账号已被封禁（BR17） |
+| 429 / 40108 | 登录失败次数过多，临时锁定 10 分钟 |
 | 40400 | 资源不存在 |
 | 40900 / 40901 / 40902 | 状态冲突 / 议价轮次用完 / 并发修改 |
 | 50000 | 服务器故障（细节只进日志，不回给前端） |
