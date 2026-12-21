@@ -51,8 +51,8 @@ async function login(page, phone) {
   await p.goto(BASE + "/#/goods/G01");
   await p.waitForSelector(".d-title", { timeout: 8000 });
   await p.click('[data-act="buy"]');
-  await p.waitForSelector("#pay-meet", { timeout: 8000 });
-  await p.fill("#pay-meet", "图书馆一楼大厅 · 19:00");
+  await p.waitForSelector("#pay-meet-place", { timeout: 8000 });
+  await p.selectOption("#pay-meet-place", "图书馆一楼大厅");
   await p.click('[data-go="create"]');
   await p.waitForSelector('[data-pay="campus"]', { timeout: 8000 });
   await p.waitForTimeout(300);
@@ -120,7 +120,7 @@ async function login(page, phone) {
   await p.goto(BASE + "/#/goods/G05");
   await p.waitForSelector(".d-title", { timeout: 8000 });
   await p.click('[data-act="buy"]');
-  await p.waitForSelector("#pay-meet", { timeout: 8000 });
+  await p.waitForSelector("#pay-meet-place", { timeout: 8000 });
   await p.click('[data-go="create"]');
   await p.waitForSelector('[data-pay="campus"]', { timeout: 8000 });
   await p.click('[data-go="pay-fail"]');
@@ -168,10 +168,10 @@ async function login(page, phone) {
   const mp = await mctx.newPage();
   mp.on("pageerror", e => jsErrors.push("M-PAGEERROR " + e.message));
   await login(mp, "13812340000");
-  await mp.goto(BASE + "/#/goods/G02");
+  await mp.goto(BASE + "/#/goods/G12");
   await mp.waitForSelector(".d-title", { timeout: 8000 });
   await mp.click('[data-act="buy"]');
-  await mp.waitForSelector("#pay-meet", { timeout: 8000 });
+  await mp.waitForSelector("#pay-meet-place", { timeout: 8000 });
   await mp.click('[data-go="create"]');
   await mp.waitForSelector('[data-pay="campus"]', { timeout: 8000 });
   await mp.waitForTimeout(300);

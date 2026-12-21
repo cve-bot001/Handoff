@@ -23,11 +23,13 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timedelta
 import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/")
+MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 
 spec = importlib.util.spec_from_file_location("verify_all", os.path.join(HERE, "verify_all.py"))
 va = importlib.util.module_from_spec(spec)
@@ -224,7 +226,7 @@ ok("已取消订单再付款 → 409", st == 409, st)
 
 # ---------- 5. 未支付取消：无退款记录 ----------
 print("\n[5] 未支付订单取消 → 无退款、无流水")
-st, p = call(u1, "POST", "/api/orders", {"goodsId": "G05", "meetPlace": "三号楼楼下 · 19:00"})
+st, p = call(u1, "POST", "/api/orders", {"goodsId": "G05", "meetPlace": "三食堂门口", "meetAt": MEET_AT})
 o2 = d(p) or {}
 oid2 = o2.get("id")
 ok("对 G05 下单 → 待付款", st == 200 and o2.get("status") == "pendingPay", (st, o2.get("status")))
@@ -241,7 +243,7 @@ ok("未支付取消通知写明「无需退款」", "无需退款" in notices_te
 
 # ---------- 6. 待收货后不可直接取消 + 完成模拟放款 ----------
 print("\n[6] 单方确认后不可直接取消 / 双方确认模拟放款")
-st, p = call(u1, "POST", "/api/orders", {"goodsId": "G01", "meetPlace": "图书馆 · 18:30"})
+st, p = call(u1, "POST", "/api/orders", {"goodsId": "G01", "meetPlace": "图书馆一楼大厅", "meetAt": MEET_AT})
 o3 = d(p) or {}
 oid3 = o3.get("id")
 ok("对 G01 下单成功", st == 200 and o3.get("status") == "pendingPay", (st, o3.get("status")))
@@ -281,7 +283,7 @@ ok("买家收到完成放款通知", "放款" in notices_text(u1))
 
 # ---------- 7. 支付超时窗口 ----------
 print("\n[7] 支付超时窗口（30 分钟）")
-st, p = call(u5, "POST", "/api/orders", {"goodsId": "G04", "meetPlace": "图书馆一楼大厅 · 18:30"})
+st, p = call(u5, "POST", "/api/orders", {"goodsId": "G04", "meetPlace": "图书馆一楼大厅", "meetAt": MEET_AT})
 o4 = d(p) or {}
 oid4 = o4.get("id")
 ok("U05 对 G04 下单 → 待付款", st == 200 and o4.get("status") == "pendingPay", (st, o4.get("status")))

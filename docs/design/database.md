@@ -13,7 +13,7 @@
 | `category_field` | 品类专属字段定义（如教材的「第几版」） | 6 |
 | `goods` | 商品主体，8 种状态（含 `pendingReview` 待审核）；图片只存路径 JSON；`audit_note` 记风控命中/驳回原因 | 16 |
 | `goods_spec` | 商品在分类专属字段上的取值 | 5 |
-| `orders` | 订单，买家/卖家两个外键；状态机 5 档；含支付方式、退款/放款时间 | 19 |
+| `orders` | 订单，买家/卖家两个外键；状态机 5 档；含公共面交地点 + 约定面交时间（BR04/BR10）、支付方式、退款/放款时间 | 20 |
 | `conversation` | 会话：以商品或求购为上下文的一对一聊天 | 6 |
 | `message` | 消息（文字 / 议价卡 / 系统提示），5 分钟分组显示 | 10 |
 | `notification` | 站内通知，含未读标记 | 5 |
@@ -137,7 +137,8 @@ orders 1 ── n payment         每次模拟支付尝试一条流水（至多�
 | `seller_id` | VARCHAR(8) | — |
 | `status` | VARCHAR(20) | pendingPay/pendingMeet/pendingReceive/done/canceled |
 | `amount` | DECIMAL(10 | 成交额（元） |
-| `meet_place` | VARCHAR(80) | 面交地点与时间 |
+| `meet_place` | VARCHAR(80) | 面交地点（只能选校内公共地点白名单，BR04） |
+| `meet_at` | DATETIME | 约定面交时间（BR10 起算点；超过 24 小时双方均未确认自动取消 + 模拟退款） |
 | `buyer_ok` | TINYINT(1) | 买方已确认 |
 | `seller_ok` | TINYINT(1) | 卖方已确认 |
 | `escrowed` | TINYINT(1) | 资金已托管（模拟） |

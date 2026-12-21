@@ -105,8 +105,8 @@ public class GoodsRepository {
             args.add(like);
         }
         if (statuses == null || statuses.isEmpty()) {
-            // 已下架/已删除/待审核不进广场（待审核的东西还没通过人工复核，不能先给人看）
-            where.append(" AND status NOT IN ('offShelf','deleted','pendingReview')");
+            // 已下架/已删除/待审核/已售出不进默认公开商品流（待审核还没过人工复核；已售出不再可交易）
+            where.append(" AND status NOT IN ('offShelf','deleted','pendingReview','soldOut')");
         } else {
             where.append(" AND status IN ("
                     + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")");
@@ -210,6 +210,19 @@ public class GoodsRepository {
     public int releaseReserved(String id) {
         return jdbc.update("UPDATE goods SET status='onSale', off_shelf_at=NULL "
                 + "WHERE id=? AND status='reserved'", id);
+    }
+
+    /**
+     * 下单占用：只有仍在「在售」的商品才能被抢成「已预订」。
+     * UPDATE 自带 status='onSale' 前置条件，InnoDB 行锁保证并发下单只有一个成功（Q06 / S25）。
+     */
+    public int reserveIfOnSale(String id) {
+        return jdbc.update("UPDATE goods SET status='reserved' WHERE id=? AND status='onSale'", id);
+    }
+
+    /** 订单双方确认完成 → 商品置「已售出」（BR06：已售出不可回退到在售） */
+    public int markSoldOutIfReserved(String id) {
+        return jdbc.update("UPDATE goods SET status='soldOut' WHERE id=? AND status='reserved'", id);
     }
 
     public int updateStatus(String id, String status) {

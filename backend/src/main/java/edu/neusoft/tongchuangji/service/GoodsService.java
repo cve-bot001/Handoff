@@ -3,6 +3,7 @@ package edu.neusoft.tongchuangji.service;
 import edu.neusoft.tongchuangji.common.BizException;
 import edu.neusoft.tongchuangji.common.Fmt;
 import edu.neusoft.tongchuangji.common.Labels;
+import edu.neusoft.tongchuangji.common.MeetPlaces;
 import edu.neusoft.tongchuangji.dto.GoodsCard;
 import edu.neusoft.tongchuangji.dto.Requests;
 import edu.neusoft.tongchuangji.dto.UserView;
@@ -159,6 +160,12 @@ public class GoodsService {
         if ("deleted".equals(g.status())) {
             throw BizException.notFound("这件商品已被发布者删除");
         }
+        // 审核闭环：待审核商品只给发布者本人看（「我的发布」/自己点开），其他人一律当不存在，
+        // 不能通过猜编号绕过商品流先看到未过审的内容。
+        if ("pendingReview".equals(g.status())
+                && (currentUserId == null || !currentUserId.equals(g.sellerId()))) {
+            throw BizException.notFound("这件商品正在审核中，暂不公开展示");
+        }
 
         // 详情页计入一次浏览；查看自己的商品不计数
         if (currentUserId == null || !currentUserId.equals(g.sellerId())) {
@@ -208,7 +215,7 @@ public class GoodsService {
         return new GoodsCard.Detail(card, spec, g.description(), Fmt.full(g.createdAt()), seller,
                 favorited, hint,
                 mineActive ? activeId : null, activeStatus, activeLabel,
-                "图书馆一楼大厅 · 教学楼 A 座门口 · 宿舍楼下",
+                MeetPlaces.suggest(),
                 "资金由平台托管（模拟），确认收货后才会打给卖家", riskTip);
     }
 
@@ -327,9 +334,15 @@ public class GoodsService {
         if ("pendingReview".equals(g.status())) {
             throw BizException.conflict("商品正在审核中，审核通过后才能上下架");
         }
-        // 有人正在交易时不允许直接下架，否则对方的面交就落空了
-        if (("offShelf".equals(status) || "soldOut".equals(status)) && goods.hasActiveOrder(goodsId)) {
-            throw BizException.conflict("这件商品还有进行中的订单，先处理完订单再下架");
+        // BR06 / S20：已售出的商品不能回退到在售或其他状态，要卖请重新发布
+        if ("soldOut".equals(g.status()) && !"soldOut".equals(status)) {
+            throw BizException.conflict("已售出的商品不能重新上架，请重新发布");
+        }
+        // 有人正在交易时不允许改状态（下架 / 改回在售都会破坏对方的订单），点名是哪一单
+        var active = orders.findActiveByGoods(goodsId);
+        if (active.isPresent() && !status.equals(g.status())) {
+            throw BizException.conflict("这件商品还有进行中的订单 " + active.get().id()
+                    + "，先处理完订单再改状态");
         }
         // 曾被审核驳回/风控下架的商品，重新上架要再过一次审核（避免改一改就绕过审核）
         if ("onSale".equals(status) && "offShelf".equals(g.status()) && g.auditNote() != null) {
@@ -357,7 +370,9 @@ public class GoodsService {
             throw BizException.notFound("这件商品已被删除");
         }
         if (goods.hasActiveOrder(goodsId)) {
-            throw BizException.conflict("这件商品还有进行中的订单，先处理完订单再改");
+            String activeId = orders.findActiveByGoods(goodsId).map(OrderRepository.OrderRow::id).orElse("");
+            throw BizException.conflict("这件商品还有进行中的订单" + (activeId.isEmpty() ? "" : " " + activeId)
+                    + "，先处理完订单再改");
         }
         String wasStatus = g.status();
 
@@ -401,13 +416,15 @@ public class GoodsService {
             }
         }
 
-        // 风控复核：编辑后命中违规词/异常低价 → 回待审核；原本就在待审核的保持待审核（不靠编辑绕过）
+        // 风控复核：编辑后命中违规词/异常低价 → 回待审核；原本就在待审核的保持待审核（不靠编辑绕过）；
+        // 被驳回 / 被管理员下架（auditNote 非空）的商品修改后直接重新进入待审核，形成「驳回 → 修改 → 复审」闭环。
         List<String> risks = risk.scanGoods(req.title().trim(), req.description().trim(), g.catId(), req.price());
         String curStatus = goods.findById(goodsId).map(GoodsRepository.GoodsRow::status).orElse(g.status());
+        boolean wasRejected = "offShelf".equals(wasStatus) && g.auditNote() != null;
         if ("pendingReview".equals(wasStatus) || "pendingReview".equals(curStatus)
-                || (!risks.isEmpty() && !"soldOut".equals(curStatus))) {
+                || (!risks.isEmpty() && !"soldOut".equals(curStatus)) || wasRejected) {
             String note = risks.isEmpty()
-                    ? (g.auditNote() == null ? "修改后待重新审核" : g.auditNote())
+                    ? (g.auditNote() == null ? "修改后待重新审核" : "修改后待重新审核（原原因：" + g.auditNote() + "）")
                     : "风控命中：" + String.join("；", risks);
             goods.moveToPendingReview(goodsId, note);
             me.addNotification(userId, "你的商品《" + req.title().trim() + "》修改后进入待审核，管理员通过后才会展示");
@@ -431,7 +448,9 @@ public class GoodsService {
             return;   // 幂等：重复删除不报错
         }
         if (goods.hasActiveOrder(goodsId)) {
-            throw BizException.conflict("这件商品还有进行中的订单，先处理完订单再删除");
+            String activeId = orders.findActiveByGoods(goodsId).map(OrderRepository.OrderRow::id).orElse("");
+            throw BizException.conflict("该商品有进行中的订单" + (activeId.isEmpty() ? "" : " " + activeId)
+                    + "，无法删除（BR08）；请先处理完订单");
         }
         goods.updateStatus(goodsId, "deleted");
     }

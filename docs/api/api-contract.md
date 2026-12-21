@@ -48,6 +48,7 @@
 |---|---|---|---|---|
 | GET | `/api/health` | 否 | `{status, service}` | 存活探针 |
 | GET | `/api/meta/categories` | 否 | `[{id, name, tags[], fields[{key,label,type,options[]}]}]` | 发布页「字段随分类联动」由它驱动，**前端不写死任何字段名** |
+| GET | `/api/meta/meet-places` | 否 | `[String]` 校内公共面交地点白名单（8 个） | BR04：收银台面交地点下拉用；下单时服务端再次校验 `meetPlace` 必须在此列表内 |
 
 ---
 
@@ -56,10 +57,10 @@
 | 方法 | 路径 | 需登录 | 参数 / 请求体 | 返回 `data` | 说明 |
 |---|---|---|---|---|---|
 | GET | `/api/goods` | 否 | `cat` `tag` `q` `status`(逗号分隔) `seller` `sort` `page` `size` | `CardPage{items[GoodsCard], total, page, size, hasMore, sort}` | 商品流一次请求全支持。`sort` 用白名单，不接受任意字符串 |
-| GET | `/api/goods/{id}` | 否 | — | `GoodsCard.Detail` | 计一次浏览（看自己的不计）。带 `spec[]`、`seller`(Brief)、`favorited`、`activeHint`、`activeOrderId`（只有订单参与方拿得到，别人的订单号不给——越权边界） |
+| GET | `/api/goods/{id}` | 否 | — | `GoodsCard.Detail` | 计一次浏览（看自己的不计）。带 `spec[]`、`seller`(Brief)、`favorited`、`activeHint`、`activeOrderId`（只有订单参与方拿得到，别人的订单号不给——越权边界）。**待审核（pendingReview）商品只对发布者本人可见，其他人一律 404**（不能猜编号绕过审核） |
 | POST | `/api/goods` | 是＋已认证 | `{title, cat, tag, price, description, cover?, fields{}}` | `GoodsCard.Detail` | 未认证 → 403 / 40301。标签不属于该分类 → 400；提交不属于本分类的字段 → 400 |
-| POST | `/api/goods/{id}/status` | 是＋发布者本人 | `{status}` | `GoodsCard.Detail` | `onSale/offShelf/soldOut/reserved`。还有进行中订单时下架 → 409（否则对方面交落空） |
-| PUT | `/api/goods/{id}` | 是＋发布者本人 | `{title, tag, price, description, images?, fields{}}` | `GoodsCard.Detail` | 编辑（P9）。**分类不可改**；`images` 为 `null` 表示不动图，`[]` 表示删光图（回「待补图」重计 72h）。有进行中订单 → 409 |
+| POST | `/api/goods/{id}/status` | 是＋发布者本人 | `{status}` | `GoodsCard.Detail` | `onSale/offShelf/soldOut/reserved`。待审核中改状态 → 409；**已售出（soldOut）不可回退到在售 → 409「已售出的商品不能重新上架，请重新发布」（BR06）**；还有进行中订单时改状态 → 409 并点名订单号（否则对方面交落空）；被驳回/被下架（auditNote 非空）的 offShelf 重新上架 → 回到 pendingReview 复核 |
+| PUT | `/api/goods/{id}` | 是＋发布者本人 | `{title, tag, price, description, images?, fields{}}` | `GoodsCard.Detail` | 编辑（P9）。**分类不可改**；被驳回/被管理员下架（auditNote 非空）的商品编辑后自动重新进入 `pendingReview`（驳回→修改→复审闭环）；命中风控同样进入待审核；`images` 为 `null` 表示不动图，`[]` 表示删光图（回「待补图」重计 72h）。有进行中订单 → 409 |
 | DELETE | `/api/goods/{id}` | 是＋发布者本人 | — | `{id, deleted:true}` | 删除（P9）。**软删**：历史订单与聊天记录仍能引用；删除后详情 404、列表与我的发布不再出现。有进行中订单 → 409 |
 
 **`GoodsCard`**：`{id, title, cat, catName, tag, price, priceText, cover, status, statusLabel, views, asks, sellerId, sellerName, campus, mine, photoLeft, offShelfAt}`
@@ -90,13 +91,16 @@
 |---|---|---|---|---|---|
 | GET | `/api/orders?role=all\|buyer\|seller` | 是 | — | `[OrderView]` | `role` 由服务端按当前用户算出 |
 | GET | `/api/orders/{id}` | 是＋参与方 | — | `OrderView` | 非参与方 → 403 |
-| POST | `/api/orders` | 是＋已认证 | `{goodsId, meetPlace}` | `OrderView` | 下单即锁定商品为「已预订」。一商品同时只允许一笔有效订单（Q06）→ 409；买自己的 → 400；商品非在售 → 409 |
+| POST | `/api/orders` | 是＋已认证 | `{goodsId, meetPlace, meetAt}` | `OrderView` | 下单即原子占用商品为「已预订」（`UPDATE goods SET status='reserved' WHERE status='onSale'`，并发只有一个成功，其余 409「已被预订」）；一商品同时只允许一笔有效订单（Q06）→ 409；买自己的 → 400；商品非在售 → 409。`meetPlace` 必须来自 `/api/meta/meet-places` 公共地点白名单（BR04，否则 400）；`meetAt` 必填（`yyyy-MM-dd HH:mm` 或 `yyyy-MM-ddTHH:mm`），必须晚于当前时间（BR10 起算点）。成功后通知卖家（S41） |
 | POST | `/api/orders/{id}/pay` | 是＋买家 | `{method}` | **成功 200** `{success:true, requestNo, order, failReason:null, hint, method, methodLabel}`；**失败 402** 同结构（`success:false, failReason` 有值） | 模拟支付（S42/BR14/BR15）。`method ∈ campus/wechat/alipay`，`mock_fail` 是 Q09 保留的失败演示入口，其他值 → 400；金额末两位 `.99` 也自然失败。**失败不是 200 加一句「失败」，而是 402 ＋ 请求号 ＋ 原因 ＋ 可重试**；订单已非 `pendingPay` → 409（重复支付 / 已取消）；超过支付时限（`app.order.pay-timeout-minutes`，默认 30 分钟）→ 409。每次尝试无论成败都写 `payment` 流水；成功只可能有一条 |
 | GET | `/api/orders/{id}/payments` | 是＋参与方 | — | `[PaymentView]` | 模拟支付流水（P13 支付记录 / P19 回执）：`{id(请求号), method, methodLabel, amount, amountText, status, statusLabel, failReason, createdAt, paidAt, refundedAt, settledAt}`；`status ∈ failed/success/refunded/settled`；非参与方 → 403 |
-| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done` 并写 `settledAt`（模拟放款，BR15），成功支付流水转 `settled`；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平） |
+| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done` 并写 `settledAt`（模拟放款，BR15），成功支付流水转 `settled`，**商品同步置为 `soldOut`（BR06，不可再上架）**；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平） |
+| POST | `/api/orders/{id}/remind` | 是＋参与方 | — | `{reminded:true}` | P13 待收货：仅 `pendingReceive`（一方已确认）且调用方是**已确认的那一方**时可提醒对方尽快确认（给未确认方发站内通知）；未确认方调用 → 409 |
 | POST | `/api/orders/{id}/cancel` | 是＋参与方 | `{reason?}` | `OrderView` | 仅待付款 / 待面交（双方均未确认）可取消；**待收货（一方已确认）后直接取消 → 409**（S43，转纠纷 V2）。已支付取消 → 写 `refundedAt`、成功流水转 `refunded`（模拟原路退回，BR15）；未支付取消 → 无退款、无流水。取消后商品释放回在售（带 `status='reserved'` 前置条件） |
 
-**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary, payMethod, payMethodLabel, payRequestNo, refunded, refundedAt, settledAt}`
+**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary, payMethod, payMethodLabel, payRequestNo, refunded, refundedAt, settledAt, meetAt}`
+
+> 面交信息：`meetPlace` 是展示用组合文本（`公共地点 · yyyy-MM-dd HH:mm`），`meetAt` 是约定面交时间（`yyyy-MM-dd HH:mm`）。BR10：待面交订单超过约定面交时间 24 小时且双方均未确认 → 定时任务自动取消 + 模拟退款 + 商品回在售 + 通知双方；进入待收货（一方已确认）后不再触发。
 
 > 支付字段（BR14/BR15）：`escrowed` 表示「已支付并进入过托管」；`refunded` / `refundedAt` 表示已模拟原路退回；`settledAt` 表示双方确认完成后已模拟放款给卖家。
 

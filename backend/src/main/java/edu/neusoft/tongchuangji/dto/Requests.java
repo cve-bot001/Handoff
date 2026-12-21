@@ -124,9 +124,13 @@ public final class Requests {
             @NotBlank(message = "缺少商品编号")
             String goodsId,
 
-            @NotBlank(message = "请填面交地点与时间")
-            @Size(max = 40, message = "面交信息最多 40 个字")
-            String meetPlace) {
+            @NotBlank(message = "请选择面交地点")
+            @Size(max = 40, message = "面交地点最多 40 个字")
+            String meetPlace,
+
+            @NotBlank(message = "请选择面交时间")
+            @Size(max = 32, message = "面交时间格式不对")
+            String meetAt) {
     }
 
     public record Pay(

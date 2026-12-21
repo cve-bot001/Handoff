@@ -181,9 +181,11 @@ function ok(name, cond, detail) {
   await p.waitForSelector(".d-title", { timeout: 8000 });
   await p.click('[data-act="buy"]');
   await p.waitForSelector('[data-go="create"]', { timeout: 8000 });
-  ok("收银台先让确认面交信息（面交地点必填）", (await p.locator("#pay-meet").count()) === 1);
+  ok("收银台先让确认面交信息（地点下拉 + 时间必填）",
+    (await p.locator("#pay-meet-place").count()) === 1 && (await p.locator("#pay-meet-time").count()) === 1);
+  ok("面交地点只能选校内公共地点（BR04）", (await p.locator("#pay-meet-place option").count()) >= 5);
   await shot(p, "m-06-pay-meet");
-  await p.fill("#pay-meet", "图书馆一楼大厅 · 19:00");
+  await p.selectOption("#pay-meet-place", "图书馆一楼大厅");
   await p.click('[data-go="create"]');
   await p.waitForSelector('[data-go="pay"]', { timeout: 8000 });
   ok("生成订单后进入选通道（金额带「模拟」标识）",

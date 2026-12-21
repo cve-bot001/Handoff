@@ -1,6 +1,7 @@
 package edu.neusoft.tongchuangji.controller;
 
 import edu.neusoft.tongchuangji.common.ApiResponse;
+import edu.neusoft.tongchuangji.common.MeetPlaces;
 import edu.neusoft.tongchuangji.repository.MetaRepository;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,5 +32,11 @@ public class MetaController {
     @GetMapping("/meta/categories")
     public ApiResponse<List<MetaRepository.Category>> categories() {
         return ApiResponse.ok(meta.findAll());
+    }
+
+    /** BR04：校内公共面交地点白名单（收银台下拉用，服务端下单时也会校验） */
+    @GetMapping("/meta/meet-places")
+    public ApiResponse<List<String>> meetPlaces() {
+        return ApiResponse.ok(MeetPlaces.ALL);
     }
 }

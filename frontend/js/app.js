@@ -25,6 +25,7 @@
     me: null,          // 当前登录用户（UserView）；null = 访客（S01：访客可浏览）
     meView: null,      // /api/me 的聚合结果（四个数字、通知、两个未读数）
     categories: [],    // /api/meta/categories（发布页字段随分类联动都由它驱动，前端不写死字段名）
+    meetPlaces: [],    // /api/meta/meet-places（BR04 校内公共面交地点白名单）
     badges: { m: 0, n: 0 },
     cateCounts: null,  // 分类页各品类的在卖件数（发一次货就作废重取）
     pending: null,     // 被拦截的页面：登录成功后回到它（S01 异常验收，不是丢回首页）
@@ -1179,7 +1180,8 @@
         var ownAct = (g.status === "onSale" || g.status === "reserved" || g.status === "needPhoto")
             ? '<button class="btn ghost" data-act="goods-off" data-id="' + esc(g.id) + '">下架</button>'
             : (g.status === "offShelf"
-                ? '<button class="btn ghost" data-act="goods-on" data-id="' + esc(g.id) + '">重新上架</button>'
+                ? '<button class="btn ghost" data-act="goods-on" data-id="' + esc(g.id) + '">' +
+                  (g.auditNote ? "重新提交审核" : "重新上架") + "</button>"
                 : "");
         actions = ownAct + '<button class="btn fill" data-act="mine-share">去我的发布管理</button>';
       } else {
@@ -1266,6 +1268,15 @@
     }
     return v === "mock_fail" ? "失败演示通道（模拟）" : (v || "—");
   }
+  /* 默认面交时间：约两小时后的整点（datetime-local 格式），用户仍可改 */
+  function defaultMeetTime() {
+    var d = new Date(Date.now() + 2 * 3600 * 1000);
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() + 1);
+    function p(n) { return (n < 10 ? "0" : "") + n; }
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+      "T" + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
 
   function openPay(goods, order) {
     var mask = el('<div class="modal-mask"></div>');
@@ -1283,10 +1294,18 @@
 
     function body() {
       if (!order) {
+        var places = (S.meetPlaces && S.meetPlaces.length) ? S.meetPlaces
+          : ["图书馆一楼大厅", "图书馆门口", "一食堂门口", "二食堂门口", "三食堂门口",
+             "教学楼 A 座门口", "体育馆东门", "六号楼楼下"];
+        var placeOpts = places.map(function (p) {
+          return '<option value="' + esc(p) + '">' + esc(p) + "</option>";
+        }).join("");
         return "<h3>确认面交信息</h3>" +
           '<div class="m-sub">下单即锁定这件商品（Q06：一件商品同时只有一笔有效订单）</div>' +
-          '<div class="field" data-f="meet"><label>面交地点与时间</label>' +
-          '<input id="pay-meet" maxlength="40" value="图书馆一楼大厅 · 19:00"><div class="emsg"></div></div>' +
+          '<div class="field" data-f="meet-place"><label for="pay-meet-place">面交地点（仅限校内公共地点，BR04）</label>' +
+          '<select id="pay-meet-place">' + placeOpts + "</select><div class=\"emsg\"></div></div>" +
+          '<div class="field" data-f="meet-time"><label for="pay-meet-time">约定面交时间（超过该时间 24 小时双方均未确认将自动取消，BR10）</label>' +
+          '<input id="pay-meet-time" type="datetime-local" value="' + defaultMeetTime() + '"><div class="emsg"></div></div>' +
           '<button class="btn fill" style="width:100%" data-go="create">生成订单并去支付</button>' +
           '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">取消</button></div>';
       }
@@ -1345,11 +1364,19 @@
 
     function createOrder() {
       if (busy) return;
-      var meet = (document.getElementById("pay-meet").value || "").trim();
-      if (!meet) { toast("请填面交地点与时间"); return; }
+      var placeEl = document.getElementById("pay-meet-place");
+      var timeEl = document.getElementById("pay-meet-time");
+      var place = placeEl ? (placeEl.value || "").trim() : "";
+      var meetAt = timeEl ? (timeEl.value || "").trim() : "";
+      if (!place) { toast("请选择面交地点"); return; }
+      if (!meetAt) { toast("请选择约定面交时间"); return; }
+      if (new Date(meetAt.replace(" ", "T")).getTime() <= Date.now()) {
+        toast("面交时间必须晚于当前时间");
+        return;
+      }
       busy = true;
       paying("正在生成订单…");
-      api.orders.create(goods.id, meet).then(function (o) {
+      api.orders.create(goods.id, place, meetAt).then(function (o) {
         order = o;
         busy = false;
         render(body());
@@ -2444,7 +2471,8 @@
       items.forEach(function (g) { counts[g.status] = (counts[g.status] || 0) + 1; });
 
       var chips = [["all", "全部"], ["onSale", "在售"], ["needPhoto", "待补图"],
-        ["reserved", "交易中"], ["pendingReview", "审核中"], ["offShelf", "已下架"]].map(function (f) {
+        ["reserved", "交易中"], ["pendingReview", "审核中"], ["soldOut", "已售出"],
+        ["offShelf", "已下架"]].map(function (f) {
         var n = f[0] === "all" ? items.length : (counts[f[0]] || 0);
         if (f[0] !== "all" && !n) return "";      // 没有这类就别占位
         return '<button class="chip' + (ui.myGoodsFilter === f[0] ? " on" : "") +
@@ -2478,17 +2506,22 @@
           : (g.status === "pendingReview"
             ? '<div class="mg-note danger">审核中：' + esc(g.auditNote || "等待管理员审核") + "，通过后才会展示在商品流中</div>"
             : (g.status === "offShelf" && g.auditNote
-              ? '<div class="mg-note danger">下架/审核原因：' + esc(g.auditNote) + "</div>"
-              : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : "")));
+              ? '<div class="mg-note danger">下架/审核原因：' + esc(g.auditNote) +
+                '。修改后会重新提交审核，或点「重新提交审核」再送审。</div>'
+              : (g.status === "soldOut"
+                ? '<div class="mg-note">已售出：不可重新上架（BR06），如需出售请重新发布</div>'
+                : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : ""))));
 
         /* 卖家操作：编辑 / 下架或重新上架 / 删除（有进行中订单时后端会 409，前端不藏按钮，让用户知道为什么不行） */
         var canDown = g.status === "onSale" || g.status === "needPhoto";
         var acts = '<div class="mg-acts">' +
           (g.status === "needPhoto"
             ? '<button class="btn sm fill" data-addimg="' + esc(g.id) + '">补图</button>' : "") +
-          '<button class="btn sm ghost" data-edit-goods="' + esc(g.id) + '">编辑</button>' +
+          (g.status !== "soldOut"
+            ? '<button class="btn sm ghost" data-edit-goods="' + esc(g.id) + '">编辑</button>' : "") +
           (g.status === "offShelf"
-            ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="onSale">重新上架</button>'
+            ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="onSale">' +
+              (g.auditNote ? "重新提交审核" : "重新上架") + "</button>"
             : (canDown ? '<button class="btn sm ghost" data-gstatus="' + esc(g.id) + '" data-to="offShelf">下架</button>' : "")) +
           '<button class="btn sm ghost danger" data-del-goods="' + esc(g.id) + '">删除</button>' +
           "</div>";
@@ -3215,8 +3248,15 @@
         : (o.settledAt ? "已模拟放款给卖家（模拟放款）"
           : (o.escrowed ? "资金已托管（模拟）· 双方确认后结算给卖家" : "尚未支付 / 尚未托管（模拟）"));
 
+      var meetRule = "";
+      if (o.status === "pendingMeet") {
+        meetRule = '<div class="meta">自动取消：超过约定面交时间 24 小时双方均未确认，将自动取消并模拟退款（BR10）</div>';
+      } else if (o.status === "pendingReceive") {
+        meetRule = '<div class="meta">待收货：' + esc(o.pendingHint || "已有一方确认，等待另一方确认") +
+          "（此阶段不触发未确认自动取消）</div>";
+      }
       var contact = '<div class="card" style="padding:12px 14px;margin-bottom:12px">' +
-        '<div class="meta">面交：' + esc(o.meetPlace || "—") + "</div>" +
+        '<div class="meta">面交：' + esc(o.meetPlace || "—") + "</div>" + meetRule +
         '<div class="meta">对方：' + esc(o.peerName) + "（" + esc(o.peerCampus || "") + "）" +
         repBadge({ reputation: o.peerReputation, level: "" }) + "</div>" +
         '<div class="meta">联系方式：<b>' + esc(o.contactPhone || "—") + "</b> · " + esc(o.contactHint || "") + "</div>" +
@@ -3229,10 +3269,14 @@
         "</div>";
 
       var canCancel = (o.status === "pendingPay" || o.status === "pendingMeet") && o.actionSecondary !== "取消订单";
+      var myOk = o.role === "buyer" ? o.buyerOk : o.sellerOk;
+      var peerOk = o.role === "buyer" ? o.sellerOk : o.buyerOk;
+      var canRemind = o.status === "pendingReceive" && myOk && !peerOk;
       var ops = (o.actionPrimary ? '<button class="btn fill" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
         (o.actionSecondary ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "") +
+        (canRemind ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="提醒对方">提醒对方</button>' : "") +
         (canCancel ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="取消订单">取消订单</button>' : "") +
         '<button class="tb-btn" data-report="order" data-rid="' + esc(o.id) + '">举报</button>';
 
@@ -4645,6 +4689,10 @@
         refreshBadges();
         route();
       }).catch(function (e) { fail(e, "取消失败"); });
+    } else if (what === "提醒对方") {
+      api.orders.remind(id).then(function () {
+        toast("已提醒对方确认");
+      }).catch(function (e) { fail(e, "提醒失败"); });
     } else if (what === "去评价") {
       showReview(id);
     } else if (what === "联系对方") {
@@ -4719,12 +4767,16 @@
    *   401 就按访客渲染，而不是靠前端某个 localStorage 标记来决定显不显示登录态。
    * ============================================================ */
   function loadMeta() {
-    return api.categories().then(function (cs) {
+    var p1 = api.categories().then(function (cs) {
       S.categories = cs || [];
       if (!S.categories.some(function (c) { return c.id === ui.pubCat; }) && S.categories.length) {
         ui.pubCat = S.categories[0].id;
       }
     }).catch(function () { S.categories = []; });
+    var p2 = api.meetPlaces().then(function (ps) {
+      S.meetPlaces = ps || [];
+    }).catch(function () { S.meetPlaces = []; });
+    return Promise.all([p1, p2]);
   }
 
   window.addEventListener("hashchange", route);

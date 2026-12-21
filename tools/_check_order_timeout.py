@@ -26,10 +26,12 @@ import json
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 import urllib.error
 import urllib.request
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/")
+MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 MYSQL = r"D:\php\phpstudy\phpstudy_pro\Extensions\MySQL5.7.26\bin\mysql.exe"
 DB = "tongchuangji"
 PHONE, PWD = "13812340000", "123456"
@@ -93,7 +95,7 @@ def main():
 
     order_id = goods_id = None
     for gid in CANDIDATES:
-        st, res = call("POST", "/api/orders", {"goodsId": gid, "meetPlace": "东校区图书馆门口 · 今天 18:30"})
+        st, res = call("POST", "/api/orders", {"goodsId": gid, "meetPlace": "图书馆一楼大厅", "meetAt": MEET_AT})
         if st == 200:
             order_id, goods_id = res["data"]["id"], gid
             break
