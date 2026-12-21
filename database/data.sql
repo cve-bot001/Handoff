@@ -80,25 +80,25 @@ INSERT INTO `goods`
 VALUES
 ('G01','同济高数第七版 上下册','CAT-BOOK','高数',35.00,'U02','onSale','book_stack',128,4,
  '上下册都在，书页干净，少量铅笔痕迹可以擦。',NULL,NULL,'2026-10-06 09:12:00'),
-('G02','考研英语真题 2020—2025（黄皮书）','CAT-BOOK','考研',48.00,'U02','onSale','book_stack',96,6,
+('G02','考研英语真题 2020—2025（黄皮书）','CAT-BOOK','考研',48.00,'U02','soldOut','book_stack',96,6,
  '近六年真题全，解析册无划线。',NULL,NULL,'2026-10-04 16:40:00'),
 ('G03','小米台灯 Pro（宿舍护眼）','CAT-DORM','小家电',59.00,'U03','reserved','lamp',74,3,
  '已有人预订，勿拍。可留意同款。',NULL,NULL,'2026-10-07 11:05:00'),
-('G04','iPad 第 9 代 64G 深空灰','CAT-DIGI','平板',1180.00,'U02','onSale','tablet',312,9,
+('G04','iPad 第 9 代 64G 深空灰','CAT-DIGI','平板',1180.00,'U02','reserved','tablet',312,9,
  '自用一年，无磕碰，电池健康 89%，带原装充电头。',NULL,NULL,'2026-10-05 14:22:00'),
 ('G05','宿舍折叠收纳箱 三件套','CAT-DORM','收纳',25.00,'U04','onSale','box',31,1,
  '用了一学期，无破损，毕业清仓。',NULL,NULL,'2026-10-10 21:18:00'),
 ('G06','捷安特通勤自行车 26 寸','CAT-DORM','骑行',320.00,'U02','soldOut','bike',205,14,
  '已售出，感谢关注。',NULL,NULL,'2026-09-28 10:00:00'),
-('G07','森海塞尔 IE100 PRO 入耳式','CAT-DIGI','耳机',260.00,'U03','onSale','earphone',88,2,
+('G07','森海塞尔 IE100 PRO 入耳式','CAT-DIGI','耳机',260.00,'U03','reserved','earphone',88,2,
  '线材无氧化，附原装耳塞套。',NULL,NULL,'2026-10-08 19:30:00'),
-('G08','大学英语四级真题（含解析）','CAT-BOOK','英语',18.00,'U01','onSale','book_stack',42,1,
+('G08','大学英语四级真题（含解析）','CAT-BOOK','英语',18.00,'U01','reserved','book_stack',42,1,
  '自己考完啦，笔记都在书上。',NULL,NULL,'2026-10-09 13:05:00'),
 ('G09','ThinkPad 65W 电源适配器（圆口）','CAT-DIGI','电脑配件',85.00,'U01','needPhoto','plug',27,0,
  '还没来得及拍照，补图倒计时中。',72,NULL,DATE_SUB(NOW(), INTERVAL 3 HOUR)),
 ('G11','迷你半自动洗衣机 3kg','CAT-DORM','小家电',199.00,'U01','offShelf','washer',63,5,
  '已下架（曾下架，可重新上架）。',NULL,'2026-10-08 09:00:00','2026-09-25 15:40:00'),
-('G12','索尼 WH-1000XM4 头戴降噪','CAT-DIGI','耳机',899.00,'U02','onSale','headphone',401,21,
+('G12','索尼 WH-1000XM4 头戴降噪','CAT-DIGI','耳机',899.00,'U02','reserved','headphone',401,21,
  '降噪一代神机，耳罩皮面完好。',NULL,NULL,'2026-10-03 20:15:00'),
 ('G13','折叠小桌板（床上电脑桌）','CAT-DORM','收纳',45.00,'U03','offShelf','box',57,2,
  '已下架，收藏里保留为失效项。',NULL,'2026-10-02 10:30:00','2026-09-20 09:00:00'),
@@ -184,14 +184,14 @@ INSERT INTO `goods_spec` (`goods_id`,`field_key`,`field_label`,`field_value`,`so
 -- O01 是「待付款」演示单：时间必须相对 NOW()，否则会被订单超时任务当成过期单取消
 -- （app.order.pay-timeout-minutes 默认 30 分钟）
 INSERT INTO `orders`
-(`id`,`goods_id`,`buyer_id`,`seller_id`,`status`,`amount`,`meet_place`,`buyer_ok`,`seller_ok`,`escrowed`,`contact_phone`,`reviewed`,`cancel_reason`,`pay_request_no`,`pay_method`,`paid_at`,`refunded_at`,`settled_at`,`created_at`)
+(`id`,`goods_id`,`buyer_id`,`seller_id`,`status`,`amount`,`meet_place`,`meet_at`,`buyer_ok`,`seller_ok`,`escrowed`,`contact_phone`,`reviewed`,`cancel_reason`,`pay_request_no`,`pay_method`,`paid_at`,`refunded_at`,`settled_at`,`created_at`)
 VALUES
-('O01','G04','U01','U02','pendingPay',1180.00,'图书馆一楼大厅 · 18:30',0,0,0,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,DATE_SUB(NOW(), INTERVAL 4 MINUTE)),
-('O02','G12','U01','U02','pendingMeet',899.00,'三食堂门口 · 17:00',0,0,1,'13912342210',0,NULL,'PAY202610121007000001','wechat','2026-10-12 10:07:00',NULL,NULL,'2026-10-12 10:05:00'),
-('O03','G07','U01','U03','pendingReceive',260.00,'体育馆东门 · 10-11 19:00',1,0,1,'13712345531',0,NULL,'PAY202610100925000002','alipay','2026-10-10 09:25:00',NULL,NULL,'2026-10-10 09:20:00'),
-('O04','G02','U01','U02','done',48.00,'图书馆一楼大厅 · 10-05 17:00',1,1,1,'13912342210',1,NULL,'PAY202610051405000003','campus','2026-10-05 14:05:00',NULL,'2026-10-05 14:20:00','2026-10-05 14:00:00'),
-('O05','G08','U05','U01','pendingMeet',18.00,'六号楼楼下 · 20:00',0,0,1,'18612347745',0,NULL,'PAY202610120935000004','wechat','2026-10-12 09:35:00',NULL,NULL,'2026-10-12 09:30:00'),
-('O06','G15','U01','U03','canceled',0.00,'—',0,0,0,NULL,0,'超时未确认，自动取消（BR10）· 已模拟退款 ¥0',NULL,NULL,NULL,NULL,NULL,'2026-10-08 11:00:00');
+('O01','G04','U01','U02','pendingPay',1180.00,'图书馆一楼大厅',DATE_ADD(NOW(), INTERVAL 2 HOUR),0,0,0,NULL,0,NULL,NULL,NULL,NULL,NULL,NULL,DATE_SUB(NOW(), INTERVAL 4 MINUTE)),
+('O02','G12','U01','U02','pendingMeet',899.00,'三食堂门口',DATE_ADD(NOW(), INTERVAL 3 HOUR),0,0,1,'13912342210',0,NULL,'PAY202610121007000001','wechat','2026-10-12 10:07:00',NULL,NULL,'2026-10-12 10:05:00'),
+('O03','G07','U01','U03','pendingReceive',260.00,'体育馆东门',DATE_ADD(NOW(), INTERVAL 5 HOUR),1,0,1,'13712345531',0,NULL,'PAY202610100925000002','alipay','2026-10-10 09:25:00',NULL,NULL,'2026-10-10 09:20:00'),
+('O04','G02','U01','U02','done',48.00,'图书馆一楼大厅','2026-10-05 17:00:00',1,1,1,'13912342210',1,NULL,'PAY202610051405000003','campus','2026-10-05 14:05:00',NULL,'2026-10-05 14:20:00','2026-10-05 14:00:00'),
+('O05','G08','U05','U01','pendingMeet',18.00,'六号楼楼下',DATE_ADD(NOW(), INTERVAL 4 HOUR),0,0,1,'18612347745',0,NULL,'PAY202610120935000004','wechat','2026-10-12 09:35:00',NULL,NULL,'2026-10-12 09:30:00'),
+('O06','G15','U01','U03','canceled',0.00,'图书馆一楼大厅','2026-10-08 19:00:00',0,0,0,NULL,0,'超过约定面交时间 24 小时双方均未确认，系统自动取消 · 订单未支付，无需退款',NULL,NULL,NULL,NULL,NULL,'2026-10-08 11:00:00');
 -- 订单超时未支付自动取消的种子修正见上：O01 的 created_at 用 NOW() 相对时间，避免被定时任务误杀
 UPDATE `orders` SET `created_at`=DATE_SUB(NOW(), INTERVAL 4 MINUTE) WHERE `id`='O01';
 

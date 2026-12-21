@@ -16,14 +16,15 @@ import java.util.Optional;
 public class OrderRepository {
 
     public record OrderRow(String id, String goodsId, String buyerId, String sellerId, String status,
-                           BigDecimal amount, String meetPlace, boolean buyerOk, boolean sellerOk,
+                           BigDecimal amount, String meetPlace, LocalDateTime meetAt,
+                           boolean buyerOk, boolean sellerOk,
                            boolean escrowed, String contactPhone, boolean reviewed, String cancelReason,
                            String payRequestNo, String payMethod, LocalDateTime paidAt,
                            LocalDateTime refundedAt, LocalDateTime settledAt, LocalDateTime createdAt) {
     }
 
     private static final String COLS =
-            "id,goods_id,buyer_id,seller_id,status,amount,meet_place,buyer_ok,seller_ok,escrowed,"
+            "id,goods_id,buyer_id,seller_id,status,amount,meet_place,meet_at,buyer_ok,seller_ok,escrowed,"
                     + "contact_phone,reviewed,cancel_reason,pay_request_no,pay_method,paid_at,"
                     + "refunded_at,settled_at,created_at";
 
@@ -43,7 +44,8 @@ public class OrderRepository {
     private static OrderRow map(ResultSet rs, int i) throws SQLException {
         return new OrderRow(rs.getString("id"), rs.getString("goods_id"), rs.getString("buyer_id"),
                 rs.getString("seller_id"), rs.getString("status"), rs.getBigDecimal("amount"),
-                rs.getString("meet_place"), rs.getBoolean("buyer_ok"), rs.getBoolean("seller_ok"),
+                rs.getString("meet_place"), ts(rs, "meet_at"),
+                rs.getBoolean("buyer_ok"), rs.getBoolean("seller_ok"),
                 rs.getBoolean("escrowed"), rs.getString("contact_phone"), rs.getBoolean("reviewed"),
                 rs.getString("cancel_reason"), rs.getString("pay_request_no"), rs.getString("pay_method"),
                 ts(rs, "paid_at"), ts(rs, "refunded_at"), ts(rs, "settled_at"), ts(rs, "created_at"));
@@ -83,12 +85,13 @@ public class OrderRepository {
     }
 
     public void insert(String id, String goodsId, String buyerId, String sellerId,
-                       String status, BigDecimal amount, String meetPlace) {
+                       String status, BigDecimal amount, String meetPlace, LocalDateTime meetAt) {
         jdbc.update("""
-                INSERT INTO orders(id,goods_id,buyer_id,seller_id,status,amount,meet_place,
+                INSERT INTO orders(id,goods_id,buyer_id,seller_id,status,amount,meet_place,meet_at,
                                    buyer_ok,seller_ok,escrowed,reviewed,created_at)
-                VALUES(?,?,?,?,?,?,?,0,0,0,0,NOW())
-                """, id, goodsId, buyerId, sellerId, status, amount, meetPlace);
+                VALUES(?,?,?,?,?,?,?,?,0,0,0,0,NOW())
+                """, id, goodsId, buyerId, sellerId, status, amount, meetPlace,
+                meetAt == null ? null : Timestamp.valueOf(meetAt));
     }
 
     /**
@@ -176,5 +179,35 @@ public class OrderRepository {
     public boolean cancelIfPendingPay(String id, String reason) {
         return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
                 + "WHERE id=? AND status='pendingPay'", reason, id) == 1;
+    }
+
+    /* ---------------- 超过约定面交时间 24 小时双方均未确认（BR10） ---------------- */
+
+    public record MeetExpired(String id, String goodsId, String buyerId, String sellerId,
+                              BigDecimal amount, boolean paid) {
+    }
+
+    /**
+     * 待面交、双方都还没确认、且约定面交时间已过去 N 小时。
+     * 一方已确认（pendingReceive）不算「双方均未确认」，不进入自动取消。
+     */
+    public List<MeetExpired> findExpiredPendingMeet(int hours, int limit) {
+        return jdbc.query("""
+                SELECT id,goods_id,buyer_id,seller_id,amount,paid_at FROM orders
+                WHERE status='pendingMeet' AND buyer_ok=0 AND seller_ok=0
+                  AND meet_at IS NOT NULL
+                  AND meet_at < DATE_SUB(NOW(), INTERVAL ? HOUR)
+                ORDER BY meet_at
+                LIMIT ?
+                """, (rs, i) -> new MeetExpired(
+                        rs.getString("id"), rs.getString("goods_id"),
+                        rs.getString("buyer_id"), rs.getString("seller_id"),
+                        rs.getBigDecimal("amount"), rs.getTimestamp("paid_at") != null),
+                hours, limit);
+    }
+
+    public boolean cancelIfPendingMeet(String id, String reason) {
+        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
+                + "WHERE id=? AND status='pendingMeet' AND buyer_ok=0 AND seller_ok=0", reason, id) == 1;
     }
 }

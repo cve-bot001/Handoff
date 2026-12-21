@@ -4,6 +4,7 @@ import edu.neusoft.tongchuangji.common.BizException;
 import edu.neusoft.tongchuangji.common.ErrorCodes;
 import edu.neusoft.tongchuangji.common.Fmt;
 import edu.neusoft.tongchuangji.common.Labels;
+import edu.neusoft.tongchuangji.common.MeetPlaces;
 import edu.neusoft.tongchuangji.common.PhoneMask;
 import edu.neusoft.tongchuangji.dto.OrderView;
 import edu.neusoft.tongchuangji.dto.PaymentView;
@@ -22,9 +23,11 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 @Service
 public class OrderService {
@@ -64,27 +67,74 @@ public class OrderService {
     public OrderView create(String userId, Requests.CreateOrder req) {
         auth.requireVerified(userId);
 
+        // BR04：面交地点只能选校内公共地点；约定面交时间必填且必须在未来（BR10 的起算点）
+        String place = req.meetPlace() == null ? "" : req.meetPlace().trim();
+        if (!MeetPlaces.isPublic(place)) {
+            throw BizException.invalid("面交地点只能选校内公共地点（BR04）",
+                    Map.of("meetPlace", "可选：" + String.join(" / ", MeetPlaces.ALL)));
+        }
+        LocalDateTime meetAt = parseMeetAt(req.meetAt());
+
         GoodsRepository.GoodsRow g = goods.findById(req.goodsId())
                 .orElseThrow(() -> BizException.notFound("这件商品不在了"));
         if (g.sellerId().equals(userId)) {
             throw BizException.badRequest("不能买自己发布的商品");
         }
         if (!"onSale".equals(g.status())) {
+            if ("reserved".equals(g.status())) {
+                throw BizException.conflict("该商品已被预订，暂时不能再下单");
+            }
             throw BizException.conflict("这件商品当前是「" + Labels.goodsStatus(g.status()) + "」，不能下单");
         }
-        // Q06：一件商品同时只允许一笔有效订单
+
+        // 下单占用（Q06 / S25）：先原子地把商品从在售抢成已预订（UPDATE 带 status='onSale' 前置条件，
+        // 并发下单只有一个能成功，后到的收到「已被预订」），再检查是否存在遗留有效订单。
+        if (goods.reserveIfOnSale(g.id()) == 0) {
+            throw BizException.conflict("该商品已被预订，暂时不能再下单");
+        }
         if (goods.hasActiveOrder(g.id())) {
             throw BizException.conflict("这件商品已经有一笔订单在进行中，等它结束再来吧");
         }
 
         String id = orders.nextId();
-        orders.insert(id, g.id(), userId, g.sellerId(), "pendingPay", g.price(), req.meetPlace().trim());
-        // 下单即锁定：商品变成「已预订」，避免别人再下第二单
-        goods.updateStatus(g.id(), "reserved");
+        orders.insert(id, g.id(), userId, g.sellerId(), "pendingPay", g.price(), place, meetAt);
         // 咨询数 +1，与「有人问过」的语义对齐
         goods.incAsks(g.id());
+        // S41：有人下单时通知卖家
+        String buyerName = users.findById(userId).map(UserRepository.UserRow::nickname).orElse("买家");
+        me.addNotification(g.sellerId(), "买家「" + buyerName + "」对你的商品《" + g.title()
+                + "》下了订单 " + id + "（待付款），请留意付款与面交通知。");
 
         return detail(userId, id);
+    }
+
+    private static final DateTimeFormatter MEET_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+    /** 面交时间接受 datetime-local（2026-12-21T19:00）或普通写法（2026-12-21 19:00 / 带秒） */
+    private static LocalDateTime parseMeetAt(String raw) {
+        String s = raw == null ? "" : raw.trim().replace('T', ' ');
+        if (s.length() == 16) {
+            try {
+                LocalDateTime t = LocalDateTime.parse(s, MEET_FMT);
+                if (!t.isAfter(LocalDateTime.now())) {
+                    throw BizException.invalid("面交时间必须晚于当前时间", Map.of("meetAt", "请选择未来的面交时间"));
+                }
+                return t;
+            } catch (DateTimeParseException ignored) {
+                // 落到下面统一报格式错
+            }
+        } else if (s.length() == 19) {
+            try {
+                LocalDateTime t = LocalDateTime.parse(s, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+                if (!t.isAfter(LocalDateTime.now())) {
+                    throw BizException.invalid("面交时间必须晚于当前时间", Map.of("meetAt", "请选择未来的面交时间"));
+                }
+                return t;
+            } catch (DateTimeParseException ignored) {
+                // 落到下面统一报格式错
+            }
+        }
+        throw BizException.invalid("面交时间格式不对", Map.of("meetAt", "请选择有效的面交时间"));
     }
 
     // ---------------- 模拟支付 ----------------
@@ -185,6 +235,8 @@ public class OrderService {
             if (orders.settle(orderId)) {
                 // BR15：双方确认完成才把托管资金模拟放款给卖家
                 payments.markSettled(orderId);
+                // BR06：成交后商品进入「已售出」，不可再回退到在售
+                goods.markSoldOutIfReserved(o.goodsId());
                 me.addNotification(o.sellerId(), "订单 " + orderId + " 已完成，模拟资金 "
                         + Fmt.money(o.amount()) + " 已结算给卖家（模拟放款）。");
                 me.addNotification(o.buyerId(), "订单 " + orderId + " 已完成，托管资金已模拟放款给卖家。");
@@ -235,6 +287,27 @@ public class OrderService {
         // 商品回到在售（带 status='reserved' 前置条件，不覆盖卖家期间做的上下架）
         goods.releaseReserved(o.goodsId());
         return detail(userId, orderId);
+    }
+
+    /**
+     * P13 待收货：已确认的一方提醒对方尽快确认。
+     * 只有 pendingReceive（一方已确认）才允许；且只有已确认的那一方能提醒。
+     */
+    @Transactional
+    public void remind(String userId, String orderId) {
+        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        if (!"pendingReceive".equals(o.status())) {
+            throw BizException.conflict("只有在待收货（一方已确认）时才能提醒对方确认");
+        }
+        boolean isBuyer = o.buyerId().equals(userId);
+        boolean mineOk = isBuyer ? o.buyerOk() : o.sellerOk();
+        if (!mineOk) {
+            throw BizException.conflict("你还没有确认，请先完成自己的确认");
+        }
+        String target = isBuyer ? o.sellerId() : o.buyerId();
+        String what = isBuyer ? "确认已交付" : "确认收货";
+        me.addNotification(target, (isBuyer ? "买家" : "卖家") + "提醒你尽快「" + what
+                + "」（订单 " + orderId + "），双方都确认后订单才完成。");
     }
 
     // ---------------- 评价 ----------------
@@ -376,6 +449,10 @@ public class OrderService {
             }
         }
 
+        String meetAtText = o.meetAt() == null ? null : Fmt.full(o.meetAt());
+        String meetText = o.meetPlace() == null ? null
+                : (meetAtText == null ? o.meetPlace() : o.meetPlace() + " · " + meetAtText);
+
         return new OrderView(
                 o.id(), o.goodsId(),
                 g == null ? "商品已删除" : g.title(),
@@ -386,7 +463,7 @@ public class OrderService {
                 peer == null ? null : peer.reputation(),
                 o.status(), Labels.orderStatus(o.status()),
                 o.amount(), Fmt.money(o.amount()),
-                o.meetPlace(), o.buyerOk(), o.sellerOk(), o.escrowed(), reviewedByMe,
+                meetText, o.buyerOk(), o.sellerOk(), o.escrowed(), reviewedByMe,
                 o.cancelReason(), contactPhone, contactHint,
                 o.paidAt() == null ? null : Fmt.full(o.paidAt()),
                 Fmt.full(o.createdAt()),
@@ -396,7 +473,8 @@ public class OrderService {
                 o.payRequestNo(),
                 o.refundedAt() != null,
                 o.refundedAt() == null ? null : Fmt.full(o.refundedAt()),
-                o.settledAt() == null ? null : Fmt.full(o.settledAt()));
+                o.settledAt() == null ? null : Fmt.full(o.settledAt()),
+                meetAtText);
     }
 
     /** 供评测/演示：把支付失败也变成一个明确的业务码，而不是 500 */

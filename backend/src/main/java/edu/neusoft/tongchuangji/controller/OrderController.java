@@ -88,4 +88,11 @@ public class OrderController {
                                                                                  HttpSession session) {
         return ApiResponse.ok(orders.payments(SessionUtil.currentUserId(session), id));
     }
+
+    /** P13 待收货：已确认的一方提醒对方尽快确认（给对方发一条站内通知） */
+    @PostMapping("/{id}/remind")
+    public ApiResponse<java.util.Map<String, Object>> remind(@PathVariable String id, HttpSession session) {
+        orders.remind(SessionUtil.currentUserId(session), id);
+        return ApiResponse.ok(java.util.Map.of("reminded", true));
+    }
 }
