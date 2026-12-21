@@ -21,11 +21,13 @@
 import json
 import re
 import sys
+from datetime import datetime, timedelta
 import urllib.error
 import urllib.request
 import http.cookiejar
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081"
+MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 
 PASS, FAIL = [], []
 
@@ -197,14 +199,14 @@ def main():
 
     # ---------- 7. 下单 → 模拟支付 ----------
     print("\n[7] 下单与模拟支付")
-    st, p = call(u, "POST", "/api/orders", {"goodsId": "G05", "meetPlace": "三号楼楼下 · 19:00"})
+    st, p = call(u, "POST", "/api/orders", {"goodsId": "G05", "meetPlace": "三食堂门口", "meetAt": MEET_AT})
     o = data_of(p) or {}
     oid = o.get("id")
     check("对 G05 下单 200", st == 200 and o.get("status") == "pendingPay", (st, o.get("status")))
     check("订单 role 由服务端算出（buyer）", o.get("role") == "buyer", o.get("role"))
     check("未托管时联系方式是脱敏的", "****" in (o.get("contactPhone") or ""), o.get("contactPhone"))
 
-    st, p = call(u, "POST", "/api/orders", {"goodsId": "G05", "meetPlace": "再来一单"})
+    st, p = call(u, "POST", "/api/orders", {"goodsId": "G05", "meetPlace": "三食堂门口", "meetAt": MEET_AT})
     check("同一商品第二笔订单被拒 409（Q06）", st == 409, st)
 
     st, p = call(u, "POST", "/api/orders/%s/pay" % oid, {"method": "campus"})
@@ -221,7 +223,7 @@ def main():
     check("重复支付同一笔 → 409", st == 409, st)
 
     # 失败路径：商品 G01（U02 的），下单后用 mock_fail 支付
-    st, p = call(u, "POST", "/api/orders", {"goodsId": "G01", "meetPlace": "图书馆 · 18:30"})
+    st, p = call(u, "POST", "/api/orders", {"goodsId": "G01", "meetPlace": "图书馆一楼大厅", "meetAt": MEET_AT})
     oid2 = (data_of(p) or {}).get("id")
     st, p = call(u, "POST", "/api/orders/%s/pay" % oid2, {"method": "mock_fail"})
     fail = data_of(p) or {}
