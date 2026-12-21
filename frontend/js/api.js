@@ -89,6 +89,7 @@
 
     /* ---------- 元数据 ---------- */
     categories: function () { return request("GET", "/api/meta/categories"); },
+    meetPlaces: function () { return request("GET", "/api/meta/meet-places"); },
 
     /* ---------- 商品 ---------- */
     goods: {
@@ -124,11 +125,12 @@
     orders: {
       list: function (role) { return request("GET", "/api/orders" + query({ role: role || "all" })); },
       detail: function (id) { return request("GET", "/api/orders/" + encodeURIComponent(id)); },
-      create: function (goodsId, meetPlace) { return request("POST", "/api/orders", { goodsId: goodsId, meetPlace: meetPlace }); },
+      create: function (goodsId, meetPlace, meetAt) { return request("POST", "/api/orders", { goodsId: goodsId, meetPlace: meetPlace, meetAt: meetAt }); },
       /** 成功 → 200 的 PayResult；失败 → 402，由调用方 catch（e.isPayFail）走「失败回执 + 重试」 */
       pay: function (id, method) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/pay", { method: method }); },
       payments: function (id) { return request("GET", "/api/orders/" + encodeURIComponent(id) + "/payments"); },
       confirm: function (id) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/confirm", {}); },
+      remind: function (id) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/remind", {}); },
       cancel: function (id, reason) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/cancel", { reason: reason || null }); },
       review: function (id, stars, text) {
         return request("POST", "/api/orders/" + encodeURIComponent(id) + "/review", { stars: stars, text: text || null });
