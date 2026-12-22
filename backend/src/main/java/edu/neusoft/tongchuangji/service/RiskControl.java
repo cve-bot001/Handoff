@@ -64,7 +64,8 @@ public class RiskControl {
      */
     public String lowPriceTip(String catId, BigDecimal price) {
         if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) return null;
-        List<BigDecimal> samples = goods.pricesOfCategory(catId);
+        // 复制成可变列表再排序：不能假设 repository 返回的一定是可变 List（不可变 List 会抛 UnsupportedOperationException）
+        List<BigDecimal> samples = new ArrayList<>(goods.pricesOfCategory(catId));
         if (samples.size() < 3) return null;
         Collections.sort(samples);
         int n = samples.size();

@@ -288,6 +288,28 @@ CREATE TABLE `report` (
   KEY `idx_report_status` (`status`,`target_type`,`target_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='举报（用户提交，管理端处置留痕）';
 
+-- ------------------------------------------------------------
+-- 操作审计日志（管理端可查）
+--   actor_id：操作人编号（登录用户 Uxx / 管理员 A01 / anonymous 访客）
+--   method+path：一次写操作；status：HTTP 响应码；detail：请求参数摘要（脱敏后）
+-- ------------------------------------------------------------
+DROP TABLE IF EXISTS `audit_log`;
+CREATE TABLE `audit_log` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT,
+  `actor_id`   VARCHAR(16)  NOT NULL COMMENT '操作人编号；anonymous=未登录',
+  `actor_name` VARCHAR(32)  NULL     COMMENT '操作人昵称快照',
+  `method`     VARCHAR(8)   NOT NULL COMMENT 'HTTP 方法',
+  `path`       VARCHAR(160) NOT NULL COMMENT '请求路径',
+  `detail`     VARCHAR(500) NULL     COMMENT '请求参数摘要（已脱敏）',
+  `ip`         VARCHAR(64)  NULL     COMMENT '来源 IP',
+  `status`     INT          NOT NULL COMMENT 'HTTP 响应状态码',
+  `cost_ms`    INT          NOT NULL DEFAULT 0 COMMENT '耗时毫秒',
+  `created_at` DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_audit_actor` (`actor_id`,`created_at`),
+  KEY `idx_audit_time` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作审计日志';
+
 DROP TABLE IF EXISTS `want`;
 CREATE TABLE `want` (
   `id`         VARCHAR(8)   NOT NULL COMMENT '求购编号 W01…',

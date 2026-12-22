@@ -10,6 +10,23 @@ server:
 spring:
   application:
     name: tongchuangji
+  # Redis：会话 / 登录失败计数 / 限流 / 延迟队列共用
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 0
+  # HttpSession 存进 Redis：后端重启后登录态保持（同浏览器 Cookie 不变）
+  session:
+    store-type: redis
+    redis:
+      namespace: tcj:sess
+      timeout: 2h
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://localhost:3306/tongchuangji?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
@@ -43,6 +60,28 @@ spring:
 app:
   # 会话里只放用户 id；身份一律服务端查库确定，不接受客户端声明「我是谁」
   session-user-key: TCJ_UID
+  # 登录失败计数（Redis：跨实例共享、重启不丢）
+  login:
+    fail-key-prefix: 'tcj:login:fail:'
+    max-fails: 5
+    lock-minutes: 10
+  # 接口限流（Redis 固定窗口）
+  rate-limit:
+    enabled: true
+    window-seconds: 60
+    # 登录最严（撞库防护）；写/读放宽，正常演示与自动化回归不应被误伤。
+    # 课程场景限流重在「机制存在且可触发」，不追求生产级严格阈值。
+    login-max: 10
+    write-max: 500
+    read-max: 3000
+  # 操作审计日志
+  audit:
+    enabled: true
+  # 订单超时延迟队列（Redis ZSET）
+  delay-queue:
+    enabled: true
+    zset-key: 'tcj:order:delay'
+    scan-ms: 1000
   pay:
     # 模拟支付：为了让「支付失败」可演示（Q09），订单金额的末两位等于该值时判定失败
     fail-amount-tail: "99"

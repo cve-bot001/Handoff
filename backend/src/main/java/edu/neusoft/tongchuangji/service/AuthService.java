@@ -19,29 +19,15 @@ import java.time.LocalDate;
 @Service
 public class AuthService {
 
-    /** 登录防爆破：同一手机号连续失败 5 次锁 10 分钟（内存计数，重启即清，够本课程场景） */
-    private static final int MAX_LOGIN_FAILS = 5;
-    private static final long LOGIN_LOCK_MS = 10 * 60 * 1000L;
-
-    private final java.util.concurrent.ConcurrentHashMap<String, LoginAttempt> loginFails =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
-    private static final class LoginAttempt {
-        int count;
-        long lockUntil;
-
-        LoginAttempt(int count, long lockUntil) {
-            this.count = count;
-            this.lockUntil = lockUntil;
-        }
-    }
-
     private final UserRepository users;
     private final MeRepository me;
+    /** 登录防爆破计数：Redis 共享，重启不丢、多实例一致 */
+    private final LoginFailCounter fails;
 
-    public AuthService(UserRepository users, MeRepository me) {
+    public AuthService(UserRepository users, MeRepository me, LoginFailCounter fails) {
         this.users = users;
         this.me = me;
+        this.fails = fails;
     }
 
     @Transactional
@@ -58,11 +44,9 @@ public class AuthService {
 
     public UserView login(Requests.Login req) {
         String key = req.phone();
-        long now = System.currentTimeMillis();
 
-        LoginAttempt attempt = loginFails.get(key);
-        if (attempt != null && attempt.lockUntil > now) {
-            long leftSec = (attempt.lockUntil - now + 999) / 1000;
+        long leftSec = fails.lockedForSeconds(key);
+        if (leftSec > 0) {
             throw new BizException(ErrorCodes.LOGIN_LOCKED,
                     "登录失败次数过多，请 " + ((leftSec + 59) / 60) + " 分钟后再试",
                     HttpStatus.TOO_MANY_REQUESTS);
@@ -70,7 +54,7 @@ public class AuthService {
 
         UserRepository.UserRow u = users.findByPhone(key).orElse(null);
         if (u == null || !PasswordUtil.matches(req.password(), u.passwordHash())) {
-            recordLoginFail(key);
+            fails.recordFail(key);
             // 手机号不存在与密码错误给同一句提示：不给撞库者额外的信息
             throw new BizException(ErrorCodes.BAD_CREDENTIAL, "手机号或密码不对", HttpStatus.UNAUTHORIZED);
         }
@@ -81,19 +65,8 @@ public class AuthService {
                     HttpStatus.FORBIDDEN);
         }
 
-        loginFails.remove(key);
+        fails.clear(key);
         return view(u.id());
-    }
-
-    private void recordLoginFail(String phone) {
-        loginFails.compute(phone, (k, v) -> {
-            int next = (v == null ? 0 : v.count) + 1;
-            if (next >= MAX_LOGIN_FAILS) {
-                // 锁定期内计数归零；解锁后重新从 0 开始
-                return new LoginAttempt(0, System.currentTimeMillis() + LOGIN_LOCK_MS);
-            }
-            return new LoginAttempt(next, 0L);
-        });
     }
 
     // 验证码登录（原 S02）已按 cave 2026-10-19 的要求整体移除，登录只留密码登录与注册。

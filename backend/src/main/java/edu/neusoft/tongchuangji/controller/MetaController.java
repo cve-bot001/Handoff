@@ -3,6 +3,9 @@ package edu.neusoft.tongchuangji.controller;
 import edu.neusoft.tongchuangji.common.ApiResponse;
 import edu.neusoft.tongchuangji.common.MeetPlaces;
 import edu.neusoft.tongchuangji.repository.MetaRepository;
+import edu.neusoft.tongchuangji.service.OrderDelayQueue;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -19,9 +22,16 @@ import java.util.Map;
 public class MetaController {
 
     private final MetaRepository meta;
+    private final OrderDelayQueue delayQueue;
+    private final StringRedisTemplate redis;
 
-    public MetaController(MetaRepository meta) {
+    @Value("${app.delay-queue.zset-key:tcj:order:delay}")
+    private String delayKey;
+
+    public MetaController(MetaRepository meta, OrderDelayQueue delayQueue, StringRedisTemplate redis) {
         this.meta = meta;
+        this.delayQueue = delayQueue;
+        this.redis = redis;
     }
 
     @GetMapping("/health")
@@ -38,5 +48,14 @@ public class MetaController {
     @GetMapping("/meta/meet-places")
     public ApiResponse<List<String>> meetPlaces() {
         return ApiResponse.ok(MeetPlaces.ALL);
+    }
+
+    /** 延迟队列诊断（只读）：队列长度与任务清单，供专项测试/运维查看。 */
+    @GetMapping("/meta/delay-queue")
+    public ApiResponse<Map<String, Object>> delayQueue() {
+        java.util.Set<String> members = redis.opsForZSet().range(delayKey, 0, -1);
+        return ApiResponse.ok(Map.of(
+                "size", delayQueue.size(),
+                "tasks", members == null ? java.util.List.of() : members));
     }
 }

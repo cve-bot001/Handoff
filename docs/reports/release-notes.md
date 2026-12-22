@@ -41,7 +41,7 @@
 
 ## 四、已知限制
 
-- 登录失败计数放内存，重启即清（课程场景够用）
+- 登录失败计数已于 2026-12-22 迁至 Redis（重启不丢、跨实例共享），见第八节
 - 商品图存本地磁盘，未接对象存储
 - 未做图片压缩，上传大图会原样保存
 - 风控为规则式（词表 + 同类中位价 10%）：不做语义识别，误报走人工审核（P20）兜底
@@ -101,3 +101,17 @@
   订单种子补 `meet_place` 公共地点与 `meet_at`（活跃订单用相对 NOW() 的未来时间，避免被 BR10 误杀）。
 - **验证**：交易与审核闭环专项 `tools/_check_lifecycle.py` **67 / 67**；闭环界面 `tools/_check_lifecycle_e2e.js` **22 / 22**；
   模拟支付专项 66 / 66；支付界面 22 / 22；接口冒烟 82 / 82；端到端 100 / 100；治理风控专项 79 / 79；管理端界面 35 / 35；分类页 10 / 10；详情页 15 / 15。
+
+## 八、2026-12-22 增量：Redis 基础设施（会话 / 计数 / 限流 / 审计 / 延迟队列）
+
+> 目标：让登录态与风控状态不再依赖单机内存，把订单超时从纯轮询升级为「延迟队列为主、扫表兜底」；同时补上可审计与可持续集成的工程底子。
+
+- **Redis 7 基础设施**：本机 Docker 起容器（`docker.m.daocloud.io/library/redis:7-alpine` 镜像，国内可拉），开 AOF 持久化；`spring.data.redis` 统一管理连接，`REDIS_HOST` / `REDIS_PORT` 可覆盖。
+- **Spring Session Redis**：`HttpSession` 改为存 Redis，key 前缀 `tcj:sess`、TTL 2 小时；后端重启后浏览器 Cookie 仍可复用，不再一重启就全员掉登录。
+- **登录失败计数迁移**：`AuthService` 原先的内存 `ConcurrentHashMap` 作废，新增 `LoginFailCounter`（`INCR` + `EXPIRE`，`tcj:login:fail:{phone}` / `tcj:login:fail:{phone}:lock`）：连续失败 5 次写 10 分钟锁键，锁定期间返回 429 / `40108`，成功登录清零；跨实例共享、重启不丢。
+- **接口限流**：新增 `RateLimiter` + `RateLimitInterceptor`，Redis 固定窗口（`tcj:rate:{维度}:{identity}`）；登录/注册按 IP 10 次/分，写操作按 uid（未登录按 IP）500 次/分，读操作按 IP 3000 次/分；超限 HTTP 429 / 业务码 `42900`。阈值刻意放宽，避免自动化回归被误伤。
+- **操作审计日志**：新增 `audit_log` 表与 `AuditInterceptor`（`afterCompletion` 记所有写请求：actor / method / path / status / cost_ms / IP；只记 query string 不记请求体，避免密码落库）；管理端新增 **P23 `GET /api/admin/audits`**（按操作者、路径检索 + 分页，仅管理员），前端页面未做，先提供 API。
+- **订单超时改 Redis 延迟队列**：新增 `OrderDelayQueue`（ZSET `tcj:order:delay`，member `pay:{orderId}` / `meet:{orderId}`，score 为到期毫秒）；下单入支付超时任务、支付成功改约面交任务、取消/完成移除任务。`OrderExpiryJob` 保留 DB 扫表兜底，两条路径共用 `consumePayTimeout` / `consumeMeetTimeout`，并二次校验订单状态与到期时间防止误杀。新增 `GET /api/meta/delay-queue` 供运维/专项查看队列。
+- **单元测试 + CI**：新增 JUnit 5 + Mockito 单元测试 22 项（口令散列、金额格式、风控、限流、登录计数）；`mock-maker-subclass` 绕开本机 inline mock self-attach 失败。新增 `.github/workflows/ci.yml`：JDK 21 + Maven package + jar 归档。单测顺带修掉 `RiskControl.lowPriceTip` 对不可变 `List` 排序的真实 bug。
+- **文档**：`docs/api/api-contract.md` 补 429 / `42900` / 会话 / 限流 / 延迟队列 / 审计接口；`docs/design/database.md` 补 `audit_log` 表与 Redis 键空间说明。
+- **验证**：基础设施专项 `tools/_check_infra.py` **21 / 21**；JUnit 单测 **22 / 22**；接口冒烟 82 / 82；端到端 100 / 100；治理风控专项 79 / 79、管理端界面 35 / 35；模拟支付专项 66 / 66、界面 22 / 22；交易与审核闭环专项 67 / 67、界面 22 / 22。

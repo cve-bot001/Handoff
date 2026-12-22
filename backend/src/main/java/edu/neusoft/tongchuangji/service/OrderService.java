@@ -45,13 +45,15 @@ public class OrderService {
     private final AuthService auth;
     private final MeRepository me;
     private final RiskControl risk;
+    private final OrderDelayQueue delayQueue;
 
     /** 支付窗口（分钟），与 OrderExpiryJob 共用同一个配置；超过后不允许再付款 */
     @Value("${app.order.pay-timeout-minutes:30}")
     private int payTimeoutMinutes;
 
     public OrderService(OrderRepository orders, PaymentRepository payments, GoodsRepository goods,
-                        UserRepository users, AuthService auth, MeRepository me, RiskControl risk) {
+                        UserRepository users, AuthService auth, MeRepository me, RiskControl risk,
+                        OrderDelayQueue delayQueue) {
         this.orders = orders;
         this.payments = payments;
         this.goods = goods;
@@ -59,6 +61,7 @@ public class OrderService {
         this.auth = auth;
         this.me = me;
         this.risk = risk;
+        this.delayQueue = delayQueue;
     }
 
     // ---------------- 下单 ----------------
@@ -104,6 +107,8 @@ public class OrderService {
         String buyerName = users.findById(userId).map(UserRepository.UserRow::nickname).orElse("买家");
         me.addNotification(g.sellerId(), "买家「" + buyerName + "」对你的商品《" + g.title()
                 + "》下了订单 " + id + "（待付款），请留意付款与面交通知。");
+        // 延迟队列：登记「支付超时」任务，到点自动取消（精度到秒，不依赖扫表间隔）
+        delayQueue.schedulePay(id, LocalDateTime.now());
 
         return detail(userId, id);
     }
@@ -203,6 +208,9 @@ public class OrderService {
             throw BizException.conflict("这笔订单的状态刚刚变了，请刷新后重试");
         }
         payments.insertSuccess(requestNo, orderId, userId, method, amount);
+        // 延迟队列：支付完成撤掉「支付超时」，改挂「面交超时」（BR10，meetAt + 24h）
+        delayQueue.remove(OrderDelayQueue.PAY, orderId);
+        delayQueue.scheduleMeet(orderId, o.meetAt());
         me.addNotification(o.buyerId(), "订单 " + orderId + " 模拟支付成功，资金已托管（"
                 + Fmt.money(amount) + "）；请按约定时间地点面交。");
         me.addNotification(o.sellerId(), "买家已支付订单 " + orderId + "（模拟托管 "
@@ -237,6 +245,8 @@ public class OrderService {
                 payments.markSettled(orderId);
                 // BR06：成交后商品进入「已售出」，不可再回退到在售
                 goods.markSoldOutIfReserved(o.goodsId());
+                // 延迟队列：订单已完成，撤掉面交超时任务
+                delayQueue.removeAll(orderId);
                 me.addNotification(o.sellerId(), "订单 " + orderId + " 已完成，模拟资金 "
                         + Fmt.money(o.amount()) + " 已结算给卖家（模拟放款）。");
                 me.addNotification(o.buyerId(), "订单 " + orderId + " 已完成，托管资金已模拟放款给卖家。");
@@ -286,6 +296,8 @@ public class OrderService {
         }
         // 商品回到在售（带 status='reserved' 前置条件，不覆盖卖家期间做的上下架）
         goods.releaseReserved(o.goodsId());
+        // 延迟队列：订单已结束，撤掉该订单的全部定时任务
+        delayQueue.removeAll(orderId);
         return detail(userId, orderId);
     }
 

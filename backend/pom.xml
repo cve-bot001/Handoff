@@ -44,6 +44,16 @@
       <artifactId>mysql-connector-j</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Redis：会话共享 / 登录失败计数 / 接口限流 / 延迟队列 的公共底座 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-redis</artifactId>
+    </dependency>
+    <!-- Spring Session Redis：HttpSession 落到 Redis，后端重启后登录态不丢 -->
+    <dependency>
+      <groupId>org.springframework.session</groupId>
+      <artifactId>spring-session-data-redis</artifactId>
+    </dependency>
     <!-- 测试 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
