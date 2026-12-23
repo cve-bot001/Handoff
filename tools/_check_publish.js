@@ -78,7 +78,7 @@ function ok(name, cond, detail) {
 
   await page.goto(BASE + "/#/me");
   await page.waitForTimeout(800);
-  await page.click('[data-metab="publish"]');
+  await page.click('.hub-card[data-nav="#/me/publish"]');
   await page.waitForTimeout(600);
   const editBtn = page.locator("[data-edit-goods]").first();
   if (await editBtn.count()) {
