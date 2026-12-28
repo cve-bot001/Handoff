@@ -77,6 +77,10 @@ app:
   # 操作审计日志
   audit:
     enabled: true
+  # WebSocket 实时推送（握手鉴权 + Redis Pub/Sub 跨实例广播）
+  ws:
+    enabled: true
+    path: /ws
   # 订单超时延迟队列（Redis ZSET）
   delay-queue:
     enabled: true

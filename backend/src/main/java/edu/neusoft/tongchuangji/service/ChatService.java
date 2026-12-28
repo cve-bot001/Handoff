@@ -9,6 +9,8 @@ import edu.neusoft.tongchuangji.repository.ChatRepository;
 import edu.neusoft.tongchuangji.repository.GoodsRepository;
 import edu.neusoft.tongchuangji.repository.MeRepository;
 import edu.neusoft.tongchuangji.repository.UserRepository;
+import edu.neusoft.tongchuangji.ws.RealtimeEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,15 +35,18 @@ public class ChatService {
     private final MeRepository me;
     private final AuthService auth;
     private final RiskControl risk;
+    private final ApplicationEventPublisher events;
 
     public ChatService(ChatRepository chat, UserRepository users, GoodsRepository goods,
-                       MeRepository me, AuthService auth, RiskControl risk) {
+                       MeRepository me, AuthService auth, RiskControl risk,
+                       ApplicationEventPublisher events) {
         this.chat = chat;
         this.users = users;
         this.goods = goods;
         this.me = me;
         this.auth = auth;
         this.risk = risk;
+        this.events = events;
     }
 
     // ---------------- 会话列表 ----------------
@@ -145,11 +150,13 @@ public class ChatService {
 
     @Transactional
     public ConversationItem.Message send(String userId, String convId, Requests.SendMessage req) {
-        requireParticipant(userId, convId);
+        ChatRepository.ConversationRow c = requireParticipant(userId, convId);
         auth.requireVerified(userId);
         chat.insertMessage(convId, userId, "text", req.text().trim(), null, null, null);
         List<ChatRepository.MessageRow> rows = chat.listMessages(convId);
-        return toMessage(userId, rows.get(rows.size() - 1));
+        ConversationItem.Message msg = toMessage(userId, rows.get(rows.size() - 1));
+        pushToPeer(c, userId, convId, msg);
+        return msg;
     }
 
     /**
@@ -181,7 +188,19 @@ public class ChatService {
         String text = "出价 " + Fmt.money(price) + "（第 " + round + " 轮）";
         chat.insertMessage(convId, userId, "bargain", text, price, round, "pending");
         List<ChatRepository.MessageRow> rows = chat.listMessages(convId);
-        return toMessage(userId, rows.get(rows.size() - 1));
+        ConversationItem.Message msg = toMessage(userId, rows.get(rows.size() - 1));
+        pushToPeer(c, userId, convId, msg);
+        return msg;
+    }
+
+    /** 聊天消息只推送给对端；发送方自己已有本地渲染，不重复推 */
+    private void pushToPeer(ChatRepository.ConversationRow c, String from, String convId,
+                            ConversationItem.Message msg) {
+        String peer = c.userA().equals(from) ? c.userB() : c.userA();
+        events.publishEvent(new RealtimeEvent(peer, RealtimeEvent.CHAT, Map.of(
+                "convId", convId,
+                "from", from,
+                "message", msg == null ? Map.of() : msg)));
     }
 
     // ---------------- 开新会话 ----------------

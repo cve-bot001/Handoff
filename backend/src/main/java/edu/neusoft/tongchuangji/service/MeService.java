@@ -304,6 +304,48 @@ public class MeService {
                 .orElseThrow(() -> BizException.notFound("求购刚发布但没读到，请刷新重试"));
     }
 
+    /** 编辑自己的求购：仅发布者可改，且必须是进行中 */
+    @Transactional
+    public WantView updateWant(String userId, String wantId, Requests.PublishWant req) {
+        auth.requireVerified(userId);
+        MeRepository.WantRow w = me.findWant(wantId)
+                .orElseThrow(() -> BizException.notFound("这条求购不在了"));
+        if (!w.byUserId().equals(userId)) {
+            throw BizException.forbidden("只能编辑自己发布的求购");
+        }
+        if (!w.open()) {
+            throw BizException.conflict("这条求购已经关闭，不能再编辑");
+        }
+        BigDecimal lo = req.rangeMin();
+        BigDecimal hi = req.rangeMax();
+        if (lo != null && hi != null && lo.compareTo(hi) > 0) {
+            throw BizException.invalid("期望区间不成立：最低价不能高于最高价",
+                    Map.of("range", "最低价不能高于最高价"));
+        }
+        int rows = me.updateWant(wantId, req.title().trim(), lo, hi);
+        if (rows == 0) {
+            throw BizException.conflict("这条求购状态已变化，请刷新后再试");
+        }
+        return wants(userId).stream().filter(x -> x.id().equals(wantId)).findFirst()
+                .orElseThrow(() -> BizException.notFound("求购已保存但没读到，请刷新重试"));
+    }
+
+    /** 关闭自己的求购：只关不收，不改商品；重复关闭返回冲突 */
+    @Transactional
+    public WantView closeWant(String userId, String wantId) {
+        MeRepository.WantRow w = me.findWant(wantId)
+                .orElseThrow(() -> BizException.notFound("这条求购不在了"));
+        if (!w.byUserId().equals(userId)) {
+            throw BizException.forbidden("只能关闭自己发布的求购");
+        }
+        int rows = me.closeWant(wantId);
+        if (rows == 0) {
+            throw BizException.conflict("这条求购已经关闭了");
+        }
+        return wants(userId).stream().filter(x -> x.id().equals(wantId)).findFirst()
+                .orElseThrow(() -> BizException.notFound("求购已关闭但没读到，请刷新重试"));
+    }
+
     private static String rangeText(BigDecimal lo, BigDecimal hi) {
         if (lo == null && hi == null) {
             return "价格面议";

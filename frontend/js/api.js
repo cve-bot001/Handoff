@@ -84,7 +84,10 @@
       login: function (phone, password) { return request("POST", "/api/auth/login", { phone: phone, password: password }); },
       register: function (payload) { return request("POST", "/api/auth/register", payload); },
       logout: function () { return request("POST", "/api/auth/logout"); },
-      verify: function (payload) { return request("POST", "/api/auth/verify", payload); }
+      verify: function (payload) { return request("POST", "/api/auth/verify", payload); },
+      changePassword: function (oldPassword, newPassword) {
+        return request("POST", "/api/auth/password", { oldPassword: oldPassword, newPassword: newPassword });
+      }
     },
 
     /* ---------- 元数据 ---------- */
@@ -177,12 +180,15 @@
       },
       unbanUser: function (id) {
         return request("POST", "/api/admin/users/" + encodeURIComponent(id) + "/unban", {});
-      }
+      },
+      audits: function (params) { return request("GET", "/api/admin/audits" + query(params)); }
     },
 
     /* ---------- 用户与求购 ---------- */
     userCredit: function (id) { return request("GET", "/api/users/" + encodeURIComponent(id) + "/credit"); },
     wants: function () { return request("GET", "/api/wants"); },
-    publishWant: function (payload) { return request("POST", "/api/wants", payload); }
+    publishWant: function (payload) { return request("POST", "/api/wants", payload); },
+    updateWant: function (id, payload) { return request("PUT", "/api/wants/" + encodeURIComponent(id), payload); },
+    closeWant: function (id) { return request("POST", "/api/wants/" + encodeURIComponent(id) + "/close", {}); }
   };
 })();

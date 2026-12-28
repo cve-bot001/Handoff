@@ -16,6 +16,7 @@ DB 扫表兜底；本脚本把 created_at 与 ZSET score 一起挪到过去来�
 
 注意：会写库（下一单、改一条 created_at）。跑完建议 python tools/verify_all.py 复位。
 """
+import os
 import http.cookiejar
 import json
 import subprocess
@@ -29,6 +30,7 @@ BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/
 MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 MYSQL = r"D:\php\phpstudy\phpstudy_pro\Extensions\MySQL5.7.26\bin\mysql.exe"
 DOCKER = r"D:\Docker\Docker\resources\bin\docker.EXE"
+REDIS_CLI = r"D:\Document\班级\作业\javaweb\第三周\同窗集-校园二手交易平台\系统实现\artifacts\redis\redis-cli.exe"
 DB = "tongchuangji"
 PHONE, PWD = "13812340000", "123456"
 CANDIDATES = ["G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08",
@@ -81,9 +83,14 @@ def mysql(sql):
 
 
 def redis_cli(*args):
-    r = subprocess.run([DOCKER, "exec", "tcj-redis", "redis-cli", *args],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    """优先便携版 redis-cli.exe；否则回退 Docker 容器。"""
+    if os.path.exists(REDIS_CLI):
+        cmd = [REDIS_CLI, *args]
+    else:
+        cmd = [DOCKER, "exec", "tcj-redis", "redis-cli", *args]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return (r.stdout or "").strip()
+
 
 
 def main():

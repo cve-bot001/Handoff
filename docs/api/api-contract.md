@@ -18,6 +18,7 @@
 |---|---|
 | 身份 | 服务端会话（Cookie `SESSION`）。**客户端不得声明「我是谁」**——请求体里的任何用户字段都不被采信（BR11）。2026-12-22 起会话存 Redis（Spring Session），后端重启后登录态保持 |
 | 限流 | 2026-12-22 起写接口经 Redis 固定窗口限流：登录 10/分钟·IP，写 500/分钟·用户，读 3000/分钟·IP；超限 429（code 42900）。阈值见 `app.rate-limit.*` |
+| 实时推送 | 2026-12-28 起新增 WebSocket `/ws`：登录后带 Cookie 握手，聊天消息 / 通知角标实时推送；跨实例经 Redis Pub/Sub 广播（详见第八节） |
 | 标识符 | 一律字符串：`U01` / `G01` / `O01` / `V01` / `W01`，与底图编号可对照，不用自增主键对外暴露 |
 | 金额 | 单位「元」，`DECIMAL(10,2)`。返回里同时给数值 `price` 和已格式化的 `priceText`（`¥0` / `¥1,180`） |
 | 信誉 | 可为 `null`。**`null` = 未录入（新同学），`0` = 真实的 0 分**，两者语义不同 |
@@ -37,6 +38,7 @@
 | POST | `/api/auth/logout` | 否 | — | `null` | 使会话失效 |
 | GET | `/api/auth/me` | **是** | — | `UserView` | 前端进门先调它问「我是谁」，401 就按访客渲染 |
 | POST | `/api/auth/verify` | 是 | `{studentNo, grade?, major?}` | `UserView` | 学生认证（P02/S04）。通过后才能发布与私聊（BR01） |
+| POST | `/api/auth/password` | 是 | `{oldPassword, newPassword}` | `null` | 修改密码（P18 账号安全，2026-12-28 补）。当前密码错误 / 新密码不足 6 位 / 新旧相同 → 400；成功后当前会话保持有效 |
 
 **`UserView`**：`{id, nickname, campus, verify, verifyLabel, reputation, level, phone, joined, grade, major, studentNo, online, stats}`
 其中 `phone` 已脱敏（`138****0000`）；`stats = {onSale, sold, favorites, reviews, doneOrders}`。
@@ -51,6 +53,7 @@
 | GET | `/api/meta/categories` | 否 | `[{id, name, tags[], fields[{key,label,type,options[]}]}]` | 发布页「字段随分类联动」由它驱动，**前端不写死任何字段名** |
 | GET | `/api/meta/meet-places` | 否 | `[String]` 校内公共面交地点白名单（8 个） | BR04：收银台面交地点下拉用；下单时服务端再次校验 `meetPlace` 必须在此列表内 |
 | GET | `/api/meta/delay-queue` | 否 | `{size, tasks[]}` | 延迟队列诊断（只读）：待消费的超时任务清单，专项测试/运维用；2026-12-22 补 |
+| GET | `/api/meta/ws` | 否 | `{instance, onlineUsers, onlineConnections, channel}` | WebSocket 诊断（只读）：在线连接数与实例编号，供专项测试与双实例验证；2026-12-28 补 |
 
 ---
 
@@ -127,6 +130,8 @@
 | GET | `/api/users/{id}/credit` | 否 | `CreditView` | 看别人的信誉页（卖家主页用），访客可读 |
 | GET | `/api/wants` | 否 | `[WantView]` | 求购广场，访客可读（S01） |
 | POST | `/api/wants` | 是＋已认证 | `{title, rangeMin?, rangeMax?}` | 发布求购。不做在售自动匹配（Q05）；区间颠倒 → 400 |
+| PUT | `/api/wants/{id}` | 是＋已认证＋发布者 | `{title, rangeMin?, rangeMax?}` | `WantView` | 编辑自己的求购（2026-12-28 补）。非发布者 → 403；已关闭 → 409；区间颠倒 → 400 |
+| POST | `/api/wants/{id}/close` | 是＋发布者 | — | `WantView` | 关闭自己的求购（2026-12-28 补）。非发布者 → 403；重复关闭 → 409 |
 
 **`MeView.Notice`**：`{id, text, read, atText}`
 **`CreditView.CreditItem`**：`{item, delta, atText}`　**`ReviewItem`**：`{fromId, fromName, fromCampus, stars, text, atText}`
@@ -149,7 +154,7 @@
 | GET | `/api/admin/users/{id}` | — | `AdminUserDetail{user, studentNo, recentReports[]}` | 详情侧栏：学号（列表掩码为 `studentNoMasked`）、手机号掩码、信誉、商品数、被举报次数、进行中订单数（仅数量，BR16） |
 | POST | `/api/admin/users/{id}/ban` | `{reason, confirmNickname}` | `AdminUserDetail` | 须手输昵称确认；有进行中订单 → 409 并点名笔数（`data.activeOrders=N`，BR17）；成功后名下未售出商品一并下架并通知用户 |
 | POST | `/api/admin/users/{id}/unban` | — | `AdminUserDetail` | 解禁并通知；**商品不自动恢复上架** |
-| GET | `/api/admin/audits` | `?actor=&path=&page=1&size=20` | `AuditPage{rows[], total, page, size}` | P23 操作审计日志：按操作人/路径过滤，时间倒序；仅管理员可查（2026-12-22 补） |
+| GET | `/api/admin/audits` | `?actor=&path=&page=1&size=20` | `AuditPage{rows[], total, page, size}` | P23 操作审计日志：按操作人/路径过滤，时间倒序；仅管理员可查（2026-12-22 补；2026-12-28 补前端页面 `#/admin/audits`） |
 
 **风控相关字段（2026-12-16）**
 
@@ -180,3 +185,17 @@
 | 40400 | 资源不存在 |
 | 40900 / 40901 / 40902 | 状态冲突 / 议价轮次用完 / 并发修改 |
 | 50000 | 服务器故障（细节只进日志，不回给前端） |
+
+---
+
+## 八、实时推送 WebSocket `/ws`（2026-12-28 补）
+
+| 项 | 约定 |
+|---|---|
+| 端点 | `ws://<host>/ws`（同源；https 用 `wss://`），与 `/api/**` 共用浏览器 Cookie |
+| 握手鉴权 | 服务端从 Redis 会话取 `TCJ_UID`：未登录 → 401 拒绝握手；账号被封禁 → 403 拒绝（`WsHandshakeInterceptor`） |
+| 客户端 → 服务端 | 文本 `ping`，服务端回 `{"type":"pong"}`（前端每 25 秒心跳） |
+| 服务端 → 客户端 | `hello`（握手成功，含 `uid` / `instance`）；`chat`（对端发消息/议价，`payload={convId, from, message}`）；`notice`（新站内通知，`payload={text}`） |
+| 跨实例广播 | Redis Pub/Sub 频道 `tcj:ws:pubsub`：本实例投递 + publish；其他实例订阅后投给连在自己身上的用户（消息带 `origin` 实例号防重复） |
+| 推送口径 | 只做「叫醒」：前端收到后回源拉库渲染，消息仍以数据库为准；聊天 5 秒轮询保留为降级兜底 |
+| 诊断 | `GET /api/meta/ws` 返回 `{instance, onlineUsers, onlineConnections, channel}` |

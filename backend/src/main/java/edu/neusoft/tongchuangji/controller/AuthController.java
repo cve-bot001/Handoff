@@ -59,6 +59,13 @@ public class AuthController {
         return ApiResponse.ok(auth.view(SessionUtil.currentUserId(session)));
     }
 
+    /** 修改密码（P18 账号安全）：需要已登录，校验当前密码 */
+    @PostMapping("/password")
+    public ApiResponse<Void> changePassword(@Valid @RequestBody Requests.ChangePassword req, HttpSession session) {
+        auth.changePassword(SessionUtil.currentUserId(session), req);
+        return ApiResponse.ok();
+    }
+
     /** 学生认证（P02）：认证通过后才能发布与私聊 */
     @PostMapping("/verify")
     public ApiResponse<UserView> verify(@Valid @RequestBody Requests.Verify req, HttpSession session) {

@@ -301,3 +301,4 @@ orders 1 ── n payment         每次模拟支付尝试一条流水（至多�
 | `tcj:login:fail:{phone}:lock` | String | 登录锁定标记，TTL 10 分钟 |
 | `tcj:rate:{dimension}:{identity}` | String | 接口限流计数，窗口 60 秒 |
 | `tcj:order:delay` | ZSET | 订单超时延迟队列，member=`pay:O01`/`meet:O01`，score=到期 epoch 毫秒 |
+| `tcj:ws:pubsub` | Pub/Sub 频道 | WebSocket 跨实例广播（2026-12-28 补），消息 JSON `{origin, uid, type, payload}` |

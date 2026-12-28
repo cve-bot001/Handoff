@@ -115,3 +115,22 @@
 - **单元测试 + CI**：新增 JUnit 5 + Mockito 单元测试 22 项（口令散列、金额格式、风控、限流、登录计数）；`mock-maker-subclass` 绕开本机 inline mock self-attach 失败。新增 `.github/workflows/ci.yml`：JDK 21 + Maven package + jar 归档。单测顺带修掉 `RiskControl.lowPriceTip` 对不可变 `List` 排序的真实 bug。
 - **文档**：`docs/api/api-contract.md` 补 429 / `42900` / 会话 / 限流 / 延迟队列 / 审计接口；`docs/design/database.md` 补 `audit_log` 表与 Redis 键空间说明。
 - **验证**：基础设施专项 `tools/_check_infra.py` **21 / 21**；JUnit 单测 **22 / 22**；接口冒烟 82 / 82；端到端 100 / 100；治理风控专项 79 / 79、管理端界面 35 / 35；模拟支付专项 66 / 66、界面 22 / 22；交易与审核闭环专项 67 / 67、界面 22 / 22。
+
+---
+
+## 九、2026-12-28 增量：WebSocket 实时化与功能补全
+
+> 目标：把聊天/通知从轮询升级为长连接实时推送，并把 README 诚实清单里的几个未完成项补齐。
+
+- **WebSocket 实时化**：新增 `spring-boot-starter-websocket` 与 `/ws` 端点（`ws/WsConfig`、`WsHub`、`WsHandshakeInterceptor`、`RealtimeEvent`）。
+  握手从 Redis 会话取 `TCJ_UID` 鉴权（匿名 401、封禁 403）；心跳 `ping/pong`；`MeRepository.addNotification` 发 `notice` 事件（订单/审核/举报/封禁通知全覆盖），
+  `ChatService.send/bargain` 向对端发 `chat` 事件。跨实例经 Redis Pub/Sub 频道 `tcj:ws:pubsub` 广播（带 origin 实例号防重复）；
+  前端新增 `frontend/js/ws.js`（断线重连 + 心跳 + 回源拉库），5 秒轮询保留为降级兜底。诊断接口 `GET /api/meta/ws`。
+- **P23 审计日志前端页面**：`#/admin/audits`，管理端导航新增「审计日志」；支持按操作人 / 路径过滤与分页，复用 `GET /api/admin/audits`。
+- **修改密码**：`POST /api/auth/password`（校验当前密码、新密码 6—20 位、新旧不能相同），设置页新增「账号安全 → 修改密码」弹层。
+- **求购关闭与编辑**：`PUT /api/wants/{id}`、`POST /api/wants/{id}/close`；求购广场里自己的进行中求购出现「编辑 / 关闭」按钮；仅发布者可操作。
+- **浏览历史**：个人中心新增「浏览历史」入口（`#/history`），看过的商品记在当前浏览器 localStorage（最多 30 条，可清空）。
+- **发布草稿箱**：发布页文字字段写入 localStorage 草稿，离开再回来自动恢复，发布成功或手动「清空草稿」后清除。
+- **专项验证**：新增 `tools/_check_ws.py`（20 项，含跨实例 21 项）、`tools/_check_complete.py`（28 项）、`tools/_check_complete_e2e.js`（19 项）；
+  `artifacts/logs/_acceptance.py` 总控扩到 16 套件，每套件前复位数据库并清 `tcj:rate:*` 限流键。
+- **验证基线（2026-12-28）**：16 套件 + JUnit 单测共 634 项断言全过（JUnit 22 / infra 21 / smoke 82 / e2e 100 / admin_risk 79 / admin_e2e 35 / payment 66 / payment_e2e 22 / lifecycle 67 / lifecycle_e2e 22 / order_timeout 9 / publish 17 / cate 10 / detail 15 / ws 20 / complete 28 / complete_e2e 19）；跨实例 WebSocket 专项 21 项（8081 发 → 8082 收）另测通过。

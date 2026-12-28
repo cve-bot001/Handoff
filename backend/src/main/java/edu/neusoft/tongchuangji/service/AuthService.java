@@ -71,6 +71,20 @@ public class AuthService {
 
     // 验证码登录（原 S02）已按 cave 2026-10-19 的要求整体移除，登录只留密码登录与注册。
 
+    /** 修改密码：先验当前密码，再写新散列；不重置会话，也不触发登录锁定计数 */
+    @Transactional
+    public void changePassword(String userId, Requests.ChangePassword req) {
+        UserRepository.UserRow u = users.findById(userId)
+                .orElseThrow(() -> BizException.unauthorized());
+        if (!PasswordUtil.matches(req.oldPassword(), u.passwordHash())) {
+            throw BizException.badRequest("当前密码不对，请重新输入");
+        }
+        if (req.oldPassword().equals(req.newPassword())) {
+            throw BizException.badRequest("新密码不能和当前密码一样");
+        }
+        users.updatePassword(userId, PasswordUtil.hash(req.newPassword()));
+    }
+
     public UserView view(String userId) {
         UserRepository.UserRow u = users.findById(userId)
                 .orElseThrow(() -> BizException.unauthorized());

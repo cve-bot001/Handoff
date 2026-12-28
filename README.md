@@ -9,9 +9,9 @@
 | --- | --- |
 | ![商品详情](docs/screenshots/detail.jpg) | ![求购广场](docs/screenshots/wants.jpg) |
 
-**技术栈**：Java 21 · Spring Boot 3.5 · JdbcTemplate（不用 JPA）· MySQL 5.7 · Redis 7（会话 / 限流 / 登录计数 / 延迟队列）· 原生 HTML5/CSS/JS（无构建，双端同源）
+**技术栈**：Java 21 · Spring Boot 3.5 · JdbcTemplate（不用 JPA）· MySQL 5.7 · Redis（会话 / 限流 / 登录计数 / 延迟队列 / Pub/Sub）· WebSocket（实时推送）· 原生 HTML5/CSS/JS（无构建，双端同源）
 
-**几个数字**：9 个模块 · P0—P23（含管理端 P20—P23）· 45 条用户故事 · 17 条业务规则 · 接口冒烟 82 项 / 端到端 100 项 / 治理风控专项 79 项 + 管理端界面 35 项 / 模拟支付专项 66 项 + 支付界面 22 项 / 交易与审核闭环专项 67 项 + 闭环界面 22 项 / 基础设施专项 21 项 + JUnit 单测 22 项断言
+**几个数字**：9 个模块 · P0—P23（含管理端 P20—P23）· 45 条用户故事 · 17 条业务规则 · 16 个自动化套件共 634 项断言：接口冒烟 82 / 端到端 100 / 治理风控 79 + 管理端界面 35 / 模拟支付 66 + 支付界面 22 / 交易与审核闭环 67 + 闭环界面 22 / 基础设施 21 / WebSocket 20（跨实例 21） / 功能补全 28 + 补全界面 19 / 订单超时 9 / 发布 17 / 分类 10 / 详情 15 / JUnit 单测 22
 
 **设计语言**：Neo-brutalism「纸面 ＋ 墨黑描边 ＋ 硬投影 ＋ 贴纸黄」，独立主题层，删一行 `<link>` 即回到青绿版
 
@@ -42,9 +42,11 @@ bash tools/run.sh 8081
 #    http://127.0.0.1:8081/
 ```
 
-> **Redis（2026-12-22 起必需）**：会话、登录失败计数、接口限流、订单延迟队列都放在 Redis。
+> **Redis（2026-12-22 起必需）**：会话、登录失败计数、接口限流、订单延迟队列、WebSocket 跨实例广播都放在 Redis。
 > 本机用 Docker 起：`docker run -d --name tcj-redis -p 6379:6379 redis:7-alpine --appendonly yes`。
 > 国内直连 Docker Hub 拉不到镜像时，先拉 `docker.m.daocloud.io/library/redis:7-alpine` 再 `docker tag` 成 `redis:7-alpine`。
+> Docker 起不来时可用便携版 Windows Redis（放在 `artifacts/redis/`，不入库）：
+> `artifacts/redis/redis-server.exe --port 6379 --appendonly yes --dir artifacts/redis`。
 > Redis 没起来后端会启动失败，`/api/health` 也通不过。
 >
 > **`serve.py` 的两个用处**：一是省掉每次重新踩下面的坑；二是体检——
@@ -91,6 +93,14 @@ NODE_PATH=<node_modules> node tools/_check_lifecycle_e2e.js   # 22 项审核/面
 
 # 基础设施专项（Redis 会话 / 登录计数 / 接口限流 / 审计日志 / 延迟队列，21 项；需服务在跑）
 python tools/_check_infra.py
+
+# WebSocket 实时化专项（握手鉴权 / 心跳 / 聊天与通知推送 / 跨实例广播，20—21 项；第二个参数可选，填第二实例验证 Pub/Sub）
+python tools/_check_ws.py http://127.0.0.1:8081
+python tools/_check_ws.py http://127.0.0.1:8081 http://127.0.0.1:8082
+
+# 功能补全专项（修改密码 / 求购关闭与编辑 / 审计接口与权限，28 项；界面端到端 19 项）
+python tools/_check_complete.py
+NODE_PATH=<node_modules> node tools/_check_complete_e2e.js
 
 # 后端单元测试（JUnit 5 + Mockito，22 项；不需要起服务）
 cd backend && <IDEA maven3>/bin/mvn.cmd -s D:\maven\settings.xml -B test
@@ -163,7 +173,8 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 │     │  ├─ controller/       auth / meta / goods / chat / orders / me / upload / admin
 │     │  ├─ dto/              对外视图与请求体（校验消息都是给人看的话）
 │     │  ├─ repository/       JdbcTemplate，SQL 全部可见可审
-│     │  └─ service/          业务规则（BR01—BR17 落在这里；RiskControl / AdminService / 定时任务／Redis 计数与延迟队列）
+│     │  ├─ service/          业务规则（BR01—BR17 落在这里；RiskControl / AdminService / 定时任务／Redis 计数与延迟队列）
+│     │  └─ ws/               WebSocket 实时推送（WsConfig / WsHub / 握手鉴权 / Redis Pub/Sub 广播）
 │     └─ resources/application.yml
 ├─ database/
 │  ├─ schema.sql              建表（17 张表，含 audit_log）
@@ -175,6 +186,9 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 │  ├─ verify_all.py           全量验证（推荐入口）：复位 → 健康 → 冒烟 → 端到端
 │  ├─ smoke_api.py            接口冒烟：82 项断言
 │  ├─ _check_infra.py         基础设施专项：21 项（会话/计数/限流/审计/延迟队列）
+│  ├─ _check_ws.py            WebSocket 专项：20 项（含跨实例 21 项）
+│  ├─ _check_complete.py      功能补全接口专项：28 项
+│  ├─ _check_complete_e2e.js  功能补全界面端到端：19 项
 │  └─ e2e.js                  浏览器端到端：100 项断言 + 截图
 ├─ artifacts/                 过程产物，全部 gitignored
 │  ├─ screenshots/            各轮改版截图、端到端截图
@@ -337,6 +351,12 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 - **操作审计日志**：所有写请求经 `AuditInterceptor.afterCompletion` 落 `audit_log`（actor / method / path / status / cost_ms / IP，不记请求体避免密码入库）；管理端 P23 `GET /api/admin/audits` 支持按人/路径检索与分页，仅管理员可见。前端页面未做，先提供 API。
 - **订单超时延迟队列**：Redis ZSET `tcj:order:delay`（member `pay:O01` / `meet:O01`，score 为到期毫秒）为主、DB 扫表兜底；下单/支付/取消/完成同步入队或移除任务，并二次校验状态与时间防误杀。诊断接口 `GET /api/meta/delay-queue`。
 - **单元测试 + CI**：JUnit 5 + Mockito 22 项（口令散列 / 金额格式 / 风控 / 限流 / 登录计数）；`.github/workflows/ci.yml`：JDK 21 + Maven package + jar 归档。
+- **WebSocket 实时推送（2026-12-28 补）**：`/ws` 端点，握手从 Redis 会话取 `TCJ_UID`（匿名 401、封禁 403）；聊天消息与站内通知实时推给对端；跨实例经 Redis Pub/Sub 频道 `tcj:ws:pubsub` 广播；前端 `js/ws.js` 断线重连 + 心跳，5 秒轮询保留为降级兜底；诊断 `GET /api/meta/ws`。
+- **P23 审计日志页面（2026-12-28 补）**：`#/admin/audits`，管理端导航新增「审计日志」，按操作人 / 路径过滤 + 分页。
+- **修改密码（2026-12-28 补）**：`POST /api/auth/password`，设置页「账号安全 → 修改密码」弹层（校验当前密码）。
+- **求购关闭与编辑（2026-12-28 补）**：`PUT /api/wants/{id}`、`POST /api/wants/{id}/close`；求购广场里自己的进行中求购出现「编辑 / 关闭」。
+- **浏览历史（2026-12-28 补）**：个人中心入口 `#/history`，localStorage 最多 30 条、可清空。
+- **发布草稿箱（2026-12-28 补）**：发布页文字字段写 localStorage，离开再回来自动恢复，可手动「清空草稿」。
 
 **未实现（底图里有、本版没做）**
 
@@ -350,10 +370,10 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 | 学生认证页独立页 | P02 | 认证表单以弹层提供（个人中心/设置均可进入），仍未拆成独立路由 |
 | ~~设置~~ | P18 | **已实现**（2026-10-27）：通知/隐私/校区/反馈/注销；管理端相关项除外 |
 | ~~管理端~~ | P20—P22 | **已实现**（2026-12-16）：内置管理员 A01、待办台、举报处置（驳回/下架/警告/封禁）、用户管理（检索/筛选/封禁/解禁）、商品审核与内容风控；见上方「治理与风控」 |
-| 求购关闭 | P16 | **响应已实现**（「我有货，聊聊」）；**关闭/编辑自己发的求购未做**（列表里已关闭的条目只能看） |
-| 草稿箱 | P08 | 未做：发布页没有「存草稿」，填一半关掉就没了 |
-| 浏览历史 | P15 | 未做：收藏有，看过的商品没有留痕 |
-| 修改/找回密码 | P18 | 未做：设置页「账号安全」只有注销 |
+| ~~求购关闭~~ | P16 | **已实现**（2026-12-28）：`PUT /api/wants/{id}` 编辑、`POST /api/wants/{id}/close` 关闭，求购广场里自己的进行中求购带「编辑 / 关闭」 |
+| ~~草稿箱~~ | P08 | **已实现**（2026-12-28）：发布页文字字段自动存 localStorage，离开再回来自动恢复，可手动清空（图片不进草稿） |
+| ~~浏览历史~~ | P15 | **已实现**（2026-12-28）：个人中心「浏览历史」`#/history`，localStorage 最多 30 条 |
+| ~~修改密码~~ | P18 | **已实现**（2026-12-28）：设置页「账号安全 → 修改密码」；**找回密码未做**（无短信通道） |
 
 ---
 

@@ -7,6 +7,7 @@
 用法：python tools/_check_infra.py [base_url]
 说明：脚本会写库（下订单、写审计、制造失败计数），跑完建议 verify_all.py 复位。
 """
+import os
 import http.cookiejar
 import json
 import subprocess
@@ -21,6 +22,7 @@ DB = "tongchuangji"
 U01, PWD = "13812340000", "123456"
 ADMIN = "13000000000"
 DOCKER = r"D:\Docker\Docker\resources\bin\docker.EXE"
+REDIS_CLI = r"D:\Document\班级\作业\javaweb\第三周\同窗集-校园二手交易平台\系统实现\artifacts\redis\redis-cli.exe"
 
 ok_count = fail_count = 0
 
@@ -70,9 +72,30 @@ def mysql(sql):
 
 
 def redis_cli(*args):
-    r = subprocess.run([DOCKER, "exec", "tcj-redis", "redis-cli", *args],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    """优先便携版 redis-cli.exe；否则回退 Docker 容器。"""
+    if os.path.exists(REDIS_CLI):
+        cmd = [REDIS_CLI, *args]
+    else:
+        cmd = [DOCKER, "exec", "tcj-redis", "redis-cli", *args]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return (r.stdout or "").strip()
+
+
+def redis_keys(pattern):
+    """用 SCAN 游标循环取键：Windows 版 Redis 5.0 redis-cli 的 --scan 在部分环境返回空。"""
+    keys, cursor = [], "0"
+    while True:
+        r = subprocess.run([REDIS_CLI, "SCAN", cursor, "MATCH", pattern, "COUNT", "100"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        lines = (r.stdout or "").strip().splitlines()
+        if not lines:
+            break
+        cursor = lines[0].strip()
+        keys.extend(x.strip() for x in lines[1:] if x.strip())
+        if cursor == "0":
+            break
+    return keys
+
 
 
 def section(t):
@@ -95,7 +118,7 @@ def main():
     uid = me.get("data", {}).get("id") if st == 200 else None
     ok("会话内可读到当前用户", uid == "U01", str(uid))
     # 会话 key 是否落进 Redis（namespace tcj:sess）
-    keys = redis_cli("--scan", "--pattern", "tcj:sess:*", "count", "100")
+    keys = "\n".join(redis_keys("tcj:sess:*"))
     ok("Redis 中存在会话 key", "tcj:sess:" in keys, keys[:120])
     # 清掉 Spring Session 缓存的引用，验证「会话在 Redis 而非进程内存」——
     # 用同一 Cookie 再读一次仍应拿到身份
@@ -131,7 +154,7 @@ def main():
         if st == 429:
             break
     ok("登录接口连续请求触发 429", 429 in statuses, "statuses=%s" % statuses)
-    rate_keys = redis_cli("--scan", "--pattern", "tcj:rate:*", "count", "100")
+    rate_keys = "\n".join(redis_keys("tcj:rate:*"))
     ok("Redis 中存在限流计数 key", "tcj:rate:" in rate_keys, rate_keys[:120])
 
     # ---------- 4. 操作审计日志 ----------

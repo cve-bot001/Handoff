@@ -113,4 +113,9 @@ public class UserRepository {
     public void updateProfile(String id, String nickname, String campus) {
         jdbc.update("UPDATE users SET nickname=?, campus=? WHERE id=?", nickname, campus, id);
     }
+
+    /** 修改密码：只改口令散列，会话不受影响 */
+    public void updatePassword(String id, String passwordHash) {
+        jdbc.update("UPDATE users SET password_hash=? WHERE id=?", passwordHash, id);
+    }
 }

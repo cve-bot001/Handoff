@@ -95,7 +95,7 @@ function ok(name, cond, detail) {
   }
 
   ok("全程没有 JS 异常", errs.length === 0, errs.join(" | "));
-  await browser.close();
+  browser.close().catch(() => {});   // 不 await：部分环境 close 会挂住，断言已跑完直接汇总退出
   console.log("\n专项结果：" + pass + " 通过，" + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error("专项脚本异常：" + e.message); process.exit(2); });

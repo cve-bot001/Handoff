@@ -4,6 +4,7 @@ import edu.neusoft.tongchuangji.common.ApiResponse;
 import edu.neusoft.tongchuangji.common.MeetPlaces;
 import edu.neusoft.tongchuangji.repository.MetaRepository;
 import edu.neusoft.tongchuangji.service.OrderDelayQueue;
+import edu.neusoft.tongchuangji.ws.WsHub;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,14 +25,17 @@ public class MetaController {
     private final MetaRepository meta;
     private final OrderDelayQueue delayQueue;
     private final StringRedisTemplate redis;
+    private final WsHub wsHub;
 
     @Value("${app.delay-queue.zset-key:tcj:order:delay}")
     private String delayKey;
 
-    public MetaController(MetaRepository meta, OrderDelayQueue delayQueue, StringRedisTemplate redis) {
+    public MetaController(MetaRepository meta, OrderDelayQueue delayQueue, StringRedisTemplate redis,
+                          WsHub wsHub) {
         this.meta = meta;
         this.delayQueue = delayQueue;
         this.redis = redis;
+        this.wsHub = wsHub;
     }
 
     @GetMapping("/health")
@@ -48,6 +52,16 @@ public class MetaController {
     @GetMapping("/meta/meet-places")
     public ApiResponse<List<String>> meetPlaces() {
         return ApiResponse.ok(MeetPlaces.ALL);
+    }
+
+    /** WebSocket 诊断（只读）：在线用户/连接数与实例编号，供专项测试与双实例验证。 */
+    @GetMapping("/meta/ws")
+    public ApiResponse<Map<String, Object>> ws() {
+        return ApiResponse.ok(Map.of(
+                "instance", wsHub.instanceId(),
+                "onlineUsers", wsHub.onlineUsers(),
+                "onlineConnections", wsHub.onlineConnections(),
+                "channel", WsHub.CHANNEL));
     }
 
     /** 延迟队列诊断（只读）：队列长度与任务清单，供专项测试/运维查看。 */

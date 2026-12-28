@@ -95,7 +95,7 @@ const ok = (n, c, d) => { if (c) { pass++; console.log("  [PASS] " + n + (d ? " 
     mst.barBtns + " 个按钮");
 
   ok("全程没有 JS 异常", errs.length === 0, errs.join(" | "));
-  await b.close();
+  b.close().catch(() => {});   // 不 await：部分环境 close 会挂住
   console.log("\n详情页专项：" + pass + " 通过，" + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error("脚本异常：" + e.message); process.exit(2); });

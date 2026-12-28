@@ -183,6 +183,15 @@ public final class Requests {
             String campus) {
     }
 
+    public record ChangePassword(
+            @NotBlank(message = "请填写当前密码")
+            String oldPassword,
+
+            @NotBlank(message = "请填写新密码")
+            @Size(min = 6, max = 20, message = "新密码 6—20 位")
+            String newPassword) {
+    }
+
     public record Feedback(
             @NotBlank(message = "请写一下遇到的问题")
             @Size(min = 5, max = 300, message = "反馈内容 5—300 字")

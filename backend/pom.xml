@@ -54,6 +54,11 @@
       <groupId>org.springframework.session</groupId>
       <artifactId>spring-session-data-redis</artifactId>
     </dependency>
+    <!-- WebSocket：聊天消息 / 订单状态 / 通知角标实时推送 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-websocket</artifactId>
+    </dependency>
     <!-- 测试 -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
