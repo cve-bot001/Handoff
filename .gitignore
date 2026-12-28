@@ -27,3 +27,5 @@ Thumbs.db
 backend/src/main/resources/application-local.yml
 .env
 artifacts/redis/
+__pycache__/
+*.pyc
