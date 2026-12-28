@@ -99,13 +99,13 @@
 | POST | `/api/orders` | 是＋已认证 | `{goodsId, meetPlace, meetAt}` | `OrderView` | 下单即原子占用商品为「已预订」（`UPDATE goods SET status='reserved' WHERE status='onSale'`，并发只有一个成功，其余 409「已被预订」）；一商品同时只允许一笔有效订单（Q06）→ 409；买自己的 → 400；商品非在售 → 409。`meetPlace` 必须来自 `/api/meta/meet-places` 公共地点白名单（BR04，否则 400）；`meetAt` 必填（`yyyy-MM-dd HH:mm` 或 `yyyy-MM-ddTHH:mm`），必须晚于当前时间（BR10 起算点）。成功后通知卖家（S41） |
 | POST | `/api/orders/{id}/pay` | 是＋买家 | `{method}` | **成功 200** `{success:true, requestNo, order, failReason:null, hint, method, methodLabel}`；**失败 402** 同结构（`success:false, failReason` 有值） | 模拟支付（S42/BR14/BR15）。`method ∈ campus/wechat/alipay`，`mock_fail` 是 Q09 保留的失败演示入口，其他值 → 400；金额末两位 `.99` 也自然失败。**失败不是 200 加一句「失败」，而是 402 ＋ 请求号 ＋ 原因 ＋ 可重试**；订单已非 `pendingPay` → 409（重复支付 / 已取消）；超过支付时限（`app.order.pay-timeout-minutes`，默认 30 分钟）→ 409。每次尝试无论成败都写 `payment` 流水；成功只可能有一条 |
 | GET | `/api/orders/{id}/payments` | 是＋参与方 | — | `[PaymentView]` | 模拟支付流水（P13 支付记录 / P19 回执）：`{id(请求号), method, methodLabel, amount, amountText, status, statusLabel, failReason, createdAt, paidAt, refundedAt, settledAt}`；`status ∈ failed/success/refunded/settled`；非参与方 → 403 |
-| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done` 并写 `settledAt`（模拟放款，BR15），成功支付流水转 `settled`，**商品同步置为 `soldOut`（BR06，不可再上架）**；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平） |
-| POST | `/api/orders/{id}/remind` | 是＋参与方 | — | `{reminded:true}` | P13 待收货：仅 `pendingReceive`（一方已确认）且调用方是**已确认的那一方**时可提醒对方尽快确认（给未确认方发站内通知）；未确认方调用 → 409 |
-| POST | `/api/orders/{id}/cancel` | 是＋参与方 | `{reason?}` | `OrderView` | 仅待付款 / 待面交（双方均未确认）可取消；**待收货（一方已确认）后直接取消 → 409**（S43，转纠纷 V2）。已支付取消 → 写 `refundedAt`、成功流水转 `refunded`（模拟原路退回，BR15）；未支付取消 → 无退款、无流水。取消后商品释放回在售（带 `status='reserved'` 前置条件） |
+| POST | `/api/orders/{id}/confirm` | 是＋参与方 | — | `OrderView` | 单方确认 ≠ 完成：两边都确认才 `done` 并写 `settledAt`（模拟放款，BR15），成功支付流水转 `settled`，**商品同步置为 `soldOut`（BR06，不可再上架）**；只确认了一方 → `pendingReceive` 且 `pendingHint` 点名是谁还没确认（不许压平）；进入待收货时登记 `receiveDueAt`（默认 7 天，`app.order.receive-timeout-hours`）并入延迟队列 `receive:{orderId}`，**到期另一方仍未确认 → 系统自动完成 + 模拟放款 + 商品售出 + 通知双方**（防订单永久卡死，2026-12-28 补） |
+| POST | `/api/orders/{id}/remind` | 是＋参与方 | — | `{reminded:true}` | 提醒对方（2026-12-28 补）：`pendingPay` 时**只有卖家**可提醒买家付款（买家调用 → 409）；`pendingReceive` 时仅**已确认的那一方**可提醒对方确认（未确认方 → 409）；同一订单同一人 **1 小时内重复提醒 → 429 / 42900**（Redis `tcj:remind:{orderId}:{uid}`） |
+| POST | `/api/orders/{id}/cancel` | 是＋参与方 | `{reason?}` | `OrderView` | 仅待付款 / 待面交（双方均未确认）可取消；**待收货（一方已确认）后直接取消 → 409**（S43，转纠纷 V2）。已支付取消 → 写 `refundedAt`、成功流水转 `refunded`（模拟原路退回，BR15）；未支付取消 → 无退款、无流水。取消后商品释放回在售（带 `status='reserved'` 前置条件）；返回 `canceledBy`（`buyer`/`seller`/`system`）标识取消发起方（2026-12-28 补） |
 
-**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary, payMethod, payMethodLabel, payRequestNo, refunded, refundedAt, settledAt, meetAt}`
+**`OrderView`**：`{id, goodsId, goodsTitle, goodsCover, buyerId, sellerId, role, peerId, peerName, peerCampus, peerReputation, status, statusLabel, amount, amountText, meetPlace, buyerOk, sellerOk, escrowed, reviewed, cancelReason, contactPhone, contactHint, paidAt, createdAt, pendingHint, actionPrimary, actionSecondary, payMethod, payMethodLabel, payRequestNo, refunded, refundedAt, settledAt, meetAt, canceledBy, receiveDueAt}`
 
-> 面交信息：`meetPlace` 是展示用组合文本（`公共地点 · yyyy-MM-dd HH:mm`），`meetAt` 是约定面交时间（`yyyy-MM-dd HH:mm`）。BR10：待面交订单超过约定面交时间 24 小时且双方均未确认 → 定时任务自动取消 + 模拟退款 + 商品回在售 + 通知双方；进入待收货（一方已确认）后不再触发。
+> 面交信息：`meetPlace` 是展示用组合文本（`公共地点 · yyyy-MM-dd HH:mm`），`meetAt` 是约定面交时间（`yyyy-MM-dd HH:mm`）。BR10：待面交订单超过约定面交时间 24 小时且双方均未确认 → 定时任务自动取消 + 模拟退款 + 商品回在售 + 通知双方；进入待收货（一方已确认）后 BR10 不再触发，改由待收货超时（默认 7 天）自动完成并模拟放款（`receiveDueAt` 为到期时间，2026-12-28 补）。
 
 > 支付字段（BR14/BR15）：`escrowed` 表示「已支付并进入过托管」；`refunded` / `refundedAt` 表示已模拟原路退回；`settledAt` 表示双方确认完成后已模拟放款给卖家。
 
@@ -126,7 +126,7 @@
 | POST | `/api/me/notices/read` | 是 | `null` | 全部标记已读 |
 | POST | `/api/me/reports` | 是 | `{targetType, targetId, reason, detail}` | `null` | 举报（商品/订单/用户）。`reason` ∈ fake/offsitePay/harassment/prohibited/other；对象须存在且不能是自己/自己未参与的订单；**同一人对同一对象已有待处理举报 → 409**（S31）；落 `report` 表待处理，由管理端 P21 处置 |
 | GET | `/api/me/reports` | 是 | — | `[ReportItem]` | 我提交过的举报与状态（待处理/已处理/已驳回） |
-| GET | `/api/me/credit` | 是 | `CreditView{user(Brief), reputation, level, ledger[], reviews[], note}` | **user 用 Brief，不是数据库行对象**——行对象带着 `password_hash`，直接返回等于把散列发给前端（已修的泄漏点） |
+| GET | `/api/me/credit` | 是 | `CreditView{user(Brief), reputation, level, ledger[], reviews[], note}` | **user 用 Brief，不是数据库行对象**——行对象带着 `password_hash`，直接返回等于把散列发给前端（已修的泄漏点）；**双盲评价（2026-12-28 补）**：同一订单的评价需双方都提交后，或提交满 7 天后才出现在信誉页 |
 | GET | `/api/users/{id}/credit` | 否 | `CreditView` | 看别人的信誉页（卖家主页用），访客可读 |
 | GET | `/api/wants` | 否 | `[WantView]` | 求购广场，访客可读（S01） |
 | POST | `/api/wants` | 是＋已认证 | `{title, rangeMin?, rangeMax?}` | 发布求购。不做在售自动匹配（Q05）；区间颠倒 → 400 |

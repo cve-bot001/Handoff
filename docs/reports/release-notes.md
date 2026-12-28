@@ -134,3 +134,17 @@
 - **专项验证**：新增 `tools/_check_ws.py`（20 项，含跨实例 21 项）、`tools/_check_complete.py`（28 项）、`tools/_check_complete_e2e.js`（19 项）；
   `artifacts/logs/_acceptance.py` 总控扩到 16 套件，每套件前复位数据库并清 `tcj:rate:*` 限流键。
 - **验证基线（2026-12-28）**：16 套件 + JUnit 单测共 634 项断言全过（JUnit 22 / infra 21 / smoke 82 / e2e 100 / admin_risk 79 / admin_e2e 35 / payment 66 / payment_e2e 22 / lifecycle 67 / lifecycle_e2e 22 / order_timeout 9 / publish 17 / cate 10 / detail 15 / ws 20 / complete 28 / complete_e2e 19）；跨实例 WebSocket 专项 21 项（8081 发 → 8082 收）另测通过。
+
+---
+
+## 十、2026-12-28 续：买卖双方流程完善
+
+> 目标：按优先级补齐上一轮盘点的双方流程缺口，重点是「一方确认后另一方永久不确认」的死锁。
+
+- **待收货超时兜底（P0）**：`orders` 新增 `receive_due_at`；进入 `pendingReceive` 时登记到期时间（`app.order.receive-timeout-hours`，默认 168 小时 = 7 天）并入延迟队列 `receive:{orderId}`（DB 扫表兜底）。到期另一方仍未确认 → `OrderExpiryJob.completeReceive` 自动置 `done`、双方确认标记置 1、写 `settled_at`、模拟放款（流水转 settled）、商品置 `soldOut`、通知双方，并移除队列任务。消除「一方确认后订单永远卡住」的死锁。
+- **确认前二次确认（P1）**：前端「确认收货 / 确认已交付」改为弹层二次确认，写明「单方确认不会立刻完成；双方确认后模拟资金放款（BR15）」；订单详情顶部显示「你是买家 / 你是卖家」角色徽标与「买家已确认 / 卖家已确认」并排状态；待收货显示自动完成时限（`receiveDueAt`）。
+- **WebSocket 刷新订单页（P1）**：收到 `notice` 推送时若正在看 `#/order/{id}` 自动刷新订单详情（`__tcj.syncOrder`）。
+- **待付款催付 + 提醒冷却（P2）**：`POST /api/orders/{id}/remind` 支持 `pendingPay` 时由卖家提醒买家付款（买家调用 409）；所有提醒加 Redis 冷却 `tcj:remind:{orderId}:{uid}`（1 小时，重复 429 / 42900）；订单详情卖家的待付款订单出现「提醒买家付款」。
+- **取消置责（P2）**：`orders` 新增 `canceled_by`（buyer / seller / system），取消响应与订单详情/列表展示取消发起方（系统超时取消写作 `system`）。
+- **双盲评价（P2）**：信誉页 `CreditView.reviews` 过滤规则——同一订单的评价需双方都提交（或提交满 7 天）才展示；评价通知不携带评价原文；`review.order_id` 为空的种子评价不受影响。
+- **专项验证**：新增 `tools/_check_receive_timeout.py`（17 项）、`tools/_check_party_flow.py`（23 项）；`_check_lifecycle_e2e.js` 扩到 28 项（确认弹层 / 角色徽标 / 双确认状态 / 时限提示）；总控扩到 18 套件 680 项断言。

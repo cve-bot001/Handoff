@@ -244,6 +244,14 @@ public class MeService {
                 .toList();
 
         List<MeRepository.ReviewRow> raw = me.listReviews(userId);
+        // 双盲评价：同一订单的评价要在双方都提交后、或提交满 7 天后才对外可见；
+        // order_id 为空的种子评价（历史数据）直接可见。
+        java.time.LocalDateTime cutoff = java.time.LocalDateTime.now().minusDays(7);
+        raw = raw.stream().filter(r ->
+                r.orderId() == null
+                        || r.createdAt().isBefore(cutoff)
+                        || me.hasReviewed(r.orderId(), r.targetUserId())
+        ).toList();
         Map<String, UserRepository.UserRow> fromMap = users.findByIds(
                         raw.stream().map(MeRepository.ReviewRow::fromUserId).collect(java.util.stream.Collectors.toSet()))
                 .stream().collect(java.util.stream.Collectors.toMap(UserRepository.UserRow::id, x -> x));
@@ -257,7 +265,7 @@ public class MeService {
 
         String note = u.reputation() == null
                 ? "信誉分尚未录入——完成第一笔交易后才会出现，现在显示「未录入」而不是 0"
-                : "信誉分 = 初始分 60 ＋ 每笔完成交易的加分；明细只展示最近若干条";
+                : "信誉分 = 初始分 60 ＋ 每笔完成交易的加分；明细只展示最近若干条；双方都提交评价（或满 7 天）后公开评价内容";
         return new CreditView(auth.brief(userId), u.reputation(), u.levelLabel(), ledger, reviews, note);
     }
 

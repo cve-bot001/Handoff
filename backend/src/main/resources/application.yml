@@ -95,6 +95,8 @@ app:
     pay-timeout-minutes: 30
     # BR10：待面交订单超过约定面交时间多久双方均未确认就自动取消并模拟退款（小时）
     meet-timeout-hours: 24
+    # 待收货超时：一方确认后另一方超过该小时数仍未确认，系统自动完成并模拟放款（防订单永久卡住）
+    receive-timeout-hours: 168
     # 扫表间隔与启动后首次扫描延迟（毫秒）；测试时可传小值，例如 2000
     expire-scan-ms: 60000
     expire-initial-delay-ms: 30000

@@ -469,6 +469,11 @@
   window.__tcj = {
     refreshBadges: refreshBadges,
     syncChat: function () { syncChatMessages(); },
+    syncOrder: function () {
+      // 正在看订单详情时，收到通知（如对方确认 / 超时）自动刷新，不用手动 F5
+      var h = location.hash || "";
+      if (h.indexOf("#/order/") === 0) route();
+    },
     onWsStatus: function (up) { ui.wsOnline = !!up; }
   };
 
@@ -2735,7 +2740,9 @@
           ? esc(o.meetPlace || "—") + " · " + (o.escrowed ? "资金已托管（模拟）" : "未托管") +
             " · 对方手机 " + esc(o.contactPhone || "—")
           : o.status === "pendingReceive" ? esc(o.pendingHint || o.meetPlace || "—")
-          : o.status === "canceled" ? esc(o.cancelReason || "已取消") +
+          : o.status === "canceled" ? (o.canceledBy === "buyer" ? "买家取消 · "
+              : (o.canceledBy === "seller" ? "卖家取消 · "
+                : (o.canceledBy === "system" ? "系统取消 · " : ""))) + esc(o.cancelReason || "已取消") +
             (o.refunded ? " · 已模拟退款" : (o.paidAt ? "" : " · 未支付，无需退款"))
           : o.status === "pendingPay" ? esc(o.meetPlace || "—") + " · 未支付会自动取消并释放商品"
           : o.status === "done" && o.settledAt ? esc(o.meetPlace || "—") + " · 已模拟放款"
@@ -3289,7 +3296,11 @@
         var refundNote = o.refunded
           ? "已模拟退款 " + money(o.amountText) + " 原路退回买家（模拟退款）"
           : (o.paidAt ? "模拟退款处理中（BR15）" : "订单未支付，未产生资金变动");
-        flow = '<div class="banner neutral"><span>·</span><span><b>已取消</b> ' + esc(o.cancelReason || "") +
+        var byNote = o.canceledBy === "buyer" ? "由买家取消"
+          : (o.canceledBy === "seller" ? "由卖家取消"
+            : (o.canceledBy === "system" ? "系统超时取消" : ""));
+        flow = '<div class="banner neutral"><span>·</span><span><b>已取消</b>' +
+          (byNote ? "（" + esc(byNote) + "）" : "") + " " + esc(o.cancelReason || "") +
           " · " + refundNote + "</span></div>";
       } else {
         flow = '<div class="subbar" style="margin-bottom:12px">' + steps.map(function (s, i) {
@@ -3309,6 +3320,7 @@
         meetRule = '<div class="meta">自动取消：超过约定面交时间 24 小时双方均未确认，将自动取消并模拟退款（BR10）</div>';
       } else if (o.status === "pendingReceive") {
         meetRule = '<div class="meta">待收货：' + esc(o.pendingHint || "已有一方确认，等待另一方确认") +
+          (o.receiveDueAt ? "（最晚 " + esc(o.receiveDueAt) + " 自动完成并模拟放款）" : "") +
           "（此阶段不触发未确认自动取消）</div>";
       }
       var contact = '<div class="card" style="padding:12px 14px;margin-bottom:12px">' +
@@ -3328,11 +3340,13 @@
       var myOk = o.role === "buyer" ? o.buyerOk : o.sellerOk;
       var peerOk = o.role === "buyer" ? o.sellerOk : o.buyerOk;
       var canRemind = o.status === "pendingReceive" && myOk && !peerOk;
+      var canUrge = o.status === "pendingPay" && o.role === "seller";
       var ops = (o.actionPrimary ? '<button class="btn fill" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
         (o.actionSecondary ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "") +
         (canRemind ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="提醒对方">提醒对方</button>' : "") +
+        (canUrge ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="提醒买家付款">提醒买家付款</button>' : "") +
         (canCancel ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="取消订单">取消订单</button>' : "") +
         '<button class="tb-btn" data-report="order" data-rid="' + esc(o.id) + '">举报</button>';
 
@@ -3384,6 +3398,12 @@
         statusTag(o.status, o.statusLabel, "order") + "</div>" +
         '<div class="d-title" data-nav="#/goods/' + esc(o.goodsId) + '" style="cursor:pointer">' + esc(o.goodsTitle) + "</div>" +
         '<div class="meta">订单号 ' + esc(o.id) + " · " + esc(o.createdAt) + "</div>" +
+        '<div class="ord-role-row">' +
+          '<span class="ord-role-badge ' + (o.role === "buyer" ? "buyer" : "seller") + '">' +
+            (o.role === "buyer" ? "你是买家" : "你是卖家") + "</span>" +
+          '<span class="ord-ok-chip' + (o.buyerOk ? " on" : "") + '">买家' + (o.buyerOk ? "已确认" : "未确认") + "</span>" +
+          '<span class="ord-ok-chip' + (o.sellerOk ? " on" : "") + '">卖家' + (o.sellerOk ? "已确认" : "未确认") + "</span>" +
+        "</div>" +
         '<div class="hint" style="margin-top:8px">金额为模拟资金（BR14）：不产生真实扣款，双方确认后才视为完成。</div></div>' +
         flow + contact + banner +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + ops + "</div>" +
@@ -5066,11 +5086,10 @@
       api.orders.detail(id).then(function (o) { openPay(null, o); })
         .catch(function (e) { fail(e); });
     } else if (what === "确认收货" || what === "确认已交付") {
-      api.orders.confirm(id).then(function (o) {
-        toast(o.status === "done" ? "双方都已确认，订单完成" : "已确认，等待对方确认（" + (o.pendingHint || "") + "）");
-        refreshBadges();
-        route();
-      }).catch(function (e) { fail(e, "确认失败"); });
+      confirmOrderModal(id, what);
+    } else if (what === "提醒买家付款") {
+      api.orders.remind(id).then(function () { toast("已提醒买家付款"); })
+        .catch(function (e) { fail(e, "提醒失败"); });
     } else if (what === "取消订单") {
       api.orders.cancel(id).then(function (o) {
         toast(o && o.refunded ? "订单已取消，模拟资金已原路退回（模拟退款）"
@@ -5090,6 +5109,40 @@
     } else {
       toast("该动作见对应底图，本版未实现");
     }
+  }
+
+  /* 确认收货 / 确认已交付 前的二次确认：把后果写清楚，避免误点 */
+  function confirmOrderModal(id, what) {
+    var isBuyer = what === "确认收货";
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>' +
+      (isBuyer ? "确认已经收到商品？" : "确认已经把商品交给买家？") + "</h3>" +
+      '<div class="m-sub">' + (isBuyer
+        ? "确认后表示你已验货并收货；等另一方也确认，订单会自动完成，模拟资金将放款给卖家（BR15）。单方确认不会立刻完成。"
+        : "确认后表示你已按约定完成交付；等另一方确认收货，订单会自动完成，模拟资金将放款给你（BR15）。单方确认不会立刻完成。") +
+      "</div>" +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-confirm-ok>' +
+      (isBuyer ? "确认收货" : "确认已交付") + "</button>" +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">再想想</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-confirm-ok]");
+      if (!btn) return;
+      btn.disabled = true;
+      btn.textContent = "确认中…";
+      api.orders.confirm(id).then(function (o) {
+        mask.remove();
+        toast(o.status === "done" ? "双方都已确认，订单完成" : "已确认，等待对方确认（" + (o.pendingHint || "") + "）");
+        refreshBadges();
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = isBuyer ? "确认收货" : "确认已交付";
+        mask.querySelector(".form-msg").textContent = (e && e.message) || "确认失败，请稍后重试";
+      });
+    });
   }
 
   function toggleFav(goodsId) {

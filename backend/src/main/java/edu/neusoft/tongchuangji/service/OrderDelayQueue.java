@@ -37,6 +37,7 @@ public class OrderDelayQueue {
 
     public static final String PAY = "pay:";
     public static final String MEET = "meet:";
+    public static final String RECEIVE = "receive:";
     private static final int BATCH = 200;
 
     private final StringRedisTemplate redis;
@@ -78,6 +79,14 @@ public class OrderDelayQueue {
         redis.opsForZSet().add(key, MEET + orderId, due);
     }
 
+    /** 待收货超时：一方确认后，到期另一方仍未确认则自动完成（防订单永久卡住） */
+    public void scheduleReceive(String orderId, LocalDateTime dueAt) {
+        if (!enabled || dueAt == null) {
+            return;
+        }
+        redis.opsForZSet().add(key, RECEIVE + orderId, toMillis(dueAt));
+    }
+
     /** 撤掉某一类任务 */
     public void remove(String type, String orderId) {
         redis.opsForZSet().remove(key, type + orderId);
@@ -85,7 +94,7 @@ public class OrderDelayQueue {
 
     /** 撤掉某订单的全部任务（取消 / 完成时用） */
     public void removeAll(String orderId) {
-        redis.opsForZSet().remove(key, PAY + orderId, MEET + orderId);
+        redis.opsForZSet().remove(key, PAY + orderId, MEET + orderId, RECEIVE + orderId);
     }
 
     private static long toMillis(LocalDateTime t) {
@@ -119,6 +128,8 @@ public class OrderDelayQueue {
                     expiryJob.consumePayTimeout(orderId);
                 } else if (member.startsWith(MEET)) {
                     expiryJob.consumeMeetTimeout(orderId);
+                } else if (member.startsWith(RECEIVE)) {
+                    expiryJob.consumeReceiveTimeout(orderId);
                 }
             } catch (Exception e) {
                 // 单条消费失败不能拖垮整个队列循环；DB 兜底扫描还会再捞一次

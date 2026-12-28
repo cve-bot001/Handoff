@@ -28,7 +28,7 @@ public class MeRepository {
     public record CreditRow(String item, int delta, LocalDateTime atLabel) {
     }
 
-    public record ReviewRow(String targetUserId, String fromUserId, int stars, String text,
+    public record ReviewRow(String orderId, String targetUserId, String fromUserId, int stars, String text,
                             LocalDateTime createdAt) {
     }
 
@@ -111,9 +111,9 @@ public class MeRepository {
     }
 
     public List<ReviewRow> listReviews(String targetUserId) {
-        return jdbc.query("SELECT target_user_id,from_user_id,stars,text,created_at FROM review "
+        return jdbc.query("SELECT order_id,target_user_id,from_user_id,stars,text,created_at FROM review "
                         + "WHERE target_user_id=? ORDER BY created_at DESC",
-                (rs, i) -> new ReviewRow(rs.getString("target_user_id"), rs.getString("from_user_id"),
+                (rs, i) -> new ReviewRow(rs.getString("order_id"), rs.getString("target_user_id"), rs.getString("from_user_id"),
                         rs.getInt("stars"), rs.getString("text"),
                         rs.getTimestamp("created_at").toLocalDateTime()), targetUserId);
     }

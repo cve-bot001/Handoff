@@ -53,6 +53,8 @@
     if (type === "notice") {
       var b = hook("refreshBadges");
       if (b) b();
+      var so = hook("syncOrder");
+      if (so) so();
     }
   }
 

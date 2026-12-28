@@ -1347,3 +1347,13 @@ b, strong { font-weight: 800; }
   .adm-audit-row .aa-req { grid-column: 1 / -1; white-space: normal; }
   .adm-audit-row.adm-audit-th { display: none; }
 }
+
+/* ---------- 订单角色与双确认状态（2026-12-28 补） ---------- */
+.ord-role-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.ord-role-badge { display: inline-block; border: 2px solid var(--text); border-radius: 999px;
+  padding: 2px 10px; font-size: 12px; font-weight: 800; background: #FFD43B; color: #141414; }
+.ord-role-badge.buyer { background: #E6F1FB; color: #0C447C; }
+.ord-role-badge.seller { background: #FAEEDA; color: #633806; }
+.ord-ok-chip { display: inline-block; border: 1.5px solid var(--text); border-radius: 999px;
+  padding: 2px 10px; font-size: 12px; font-weight: 700; background: var(--surface); color: var(--text2); }
+.ord-ok-chip.on { background: #00C16E; color: #141414; font-weight: 800; }

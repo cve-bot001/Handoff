@@ -11,7 +11,7 @@
 
 **技术栈**：Java 21 · Spring Boot 3.5 · JdbcTemplate（不用 JPA）· MySQL 5.7 · Redis（会话 / 限流 / 登录计数 / 延迟队列 / Pub/Sub）· WebSocket（实时推送）· 原生 HTML5/CSS/JS（无构建，双端同源）
 
-**几个数字**：9 个模块 · P0—P23（含管理端 P20—P23）· 45 条用户故事 · 17 条业务规则 · 16 个自动化套件共 634 项断言：接口冒烟 82 / 端到端 100 / 治理风控 79 + 管理端界面 35 / 模拟支付 66 + 支付界面 22 / 交易与审核闭环 67 + 闭环界面 22 / 基础设施 21 / WebSocket 20（跨实例 21） / 功能补全 28 + 补全界面 19 / 订单超时 9 / 发布 17 / 分类 10 / 详情 15 / JUnit 单测 22
+**几个数字**：9 个模块 · P0—P23（含管理端 P20—P23）· 45 条用户故事 · 17 条业务规则 · 18 个自动化套件共 680 项断言：接口冒烟 82 / 端到端 100 / 治理风控 79 + 管理端界面 35 / 模拟支付 66 + 支付界面 22 / 交易与审核闭环 67 + 闭环界面 28 / 基础设施 21 / WebSocket 20（跨实例 21） / 功能补全 28 + 补全界面 19 / 待收货超时 17 / 双方流程 23 / 订单超时 9 / 发布 17 / 分类 10 / 详情 15 / JUnit 单测 22
 
 **设计语言**：Neo-brutalism「纸面 ＋ 墨黑描边 ＋ 硬投影 ＋ 贴纸黄」，独立主题层，删一行 `<link>` 即回到青绿版
 
@@ -89,7 +89,7 @@ NODE_PATH=<node_modules> node tools/_check_payment_e2e.js   # 22 项收银台/�
 
 # 交易与审核闭环专项（平台审核 → 上架展示 → 下单占用 → 确定面交 → 完成/BR10 超时）
 python tools/_check_lifecycle.py      # 67 项接口/规则断言（内部先复位数据库，含 BR10 定时任务等待约 1 分钟）
-NODE_PATH=<node_modules> node tools/_check_lifecycle_e2e.js   # 22 项审核/面交/售出界面端到端（先复位）
+NODE_PATH=<node_modules> node tools/_check_lifecycle_e2e.js   # 28 项审核/面交/售出界面端到端（含确认弹层/角色徽标，先复位）
 
 # 基础设施专项（Redis 会话 / 登录计数 / 接口限流 / 审计日志 / 延迟队列，21 项；需服务在跑）
 python tools/_check_infra.py
@@ -101,6 +101,10 @@ python tools/_check_ws.py http://127.0.0.1:8081 http://127.0.0.1:8082
 # 功能补全专项（修改密码 / 求购关闭与编辑 / 审计接口与权限，28 项；界面端到端 19 项）
 python tools/_check_complete.py
 NODE_PATH=<node_modules> node tools/_check_complete_e2e.js
+
+# 双方流程完善专项（待收货超时兜底 17 项；催付/提醒冷却/取消置责/双盲评价 23 项）
+python tools/_check_receive_timeout.py
+python tools/_check_party_flow.py
 
 # 后端单元测试（JUnit 5 + Mockito，22 项；不需要起服务）
 cd backend && <IDEA maven3>/bin/mvn.cmd -s D:\maven\settings.xml -B test
@@ -189,6 +193,8 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 │  ├─ _check_ws.py            WebSocket 专项：20 项（含跨实例 21 项）
 │  ├─ _check_complete.py      功能补全接口专项：28 项
 │  ├─ _check_complete_e2e.js  功能补全界面端到端：19 项
+│  ├─ _check_receive_timeout.py  待收货超时自动完成专项：17 项
+│  ├─ _check_party_flow.py    双方流程专项：23 项（催付/冷却/置责/双盲评价）
 │  └─ e2e.js                  浏览器端到端：100 项断言 + 截图
 ├─ artifacts/                 过程产物，全部 gitignored
 │  ├─ screenshots/            各轮改版截图、端到端截图
@@ -357,6 +363,12 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 - **求购关闭与编辑（2026-12-28 补）**：`PUT /api/wants/{id}`、`POST /api/wants/{id}/close`；求购广场里自己的进行中求购出现「编辑 / 关闭」。
 - **浏览历史（2026-12-28 补）**：个人中心入口 `#/history`，localStorage 最多 30 条、可清空。
 - **发布草稿箱（2026-12-28 补）**：发布页文字字段写 localStorage，离开再回来自动恢复，可手动「清空草稿」。
+- **双方流程完善（2026-12-28 续）**：
+  - 待收货超时兜底：一方确认后另一方 7 天（`app.order.receive-timeout-hours`）仍未确认 → 系统自动完成、模拟放款、商品售出、通知双方（Redis 延迟队列 `receive:{orderId}` + DB 扫表兜底），消除「一方确认后订单卡死」。
+  - 确认前二次确认弹层（写明放款后果）、订单详情角色徽标（你是买家/卖家）与双方确认状态并排展示、待收货显示自动完成时限；收到通知时订单详情自动刷新。
+  - 待付款卖家可「提醒买家付款」；提醒加 1 小时冷却（Redis `tcj:remind:*`，重复 429 / 42900）。
+  - 取消置责 `canceledBy`（buyer / seller / system），订单详情与列表标明谁取消。
+  - 双盲评价：同一订单的评价需双方都提交（或提交满 7 天）后才在信誉页公开，评价通知不携带原文。
 
 **未实现（底图里有、本版没做）**
 

@@ -49,6 +49,10 @@ public class OrderExpiryJob {
     @Value("${app.order.meet-timeout-hours:24}")
     private int meetTimeoutHours;
 
+    /** 待收货超时：一方确认后另一方超过该小时数仍未确认，自动完成并模拟放款（默认 168 小时 = 7 天） */
+    @Value("${app.order.receive-timeout-hours:168}")
+    private int receiveTimeoutHours;
+
     public OrderExpiryJob(OrderRepository orders, PaymentRepository payments,
                           GoodsRepository goods, MeRepository me) {
         this.orders = orders;
@@ -91,6 +95,23 @@ public class OrderExpiryJob {
         }
     }
 
+    /** 待收货超时兜底（DB 扫表）：到期仍是一方确认状态 → 自动完成并模拟放款 */
+    @Scheduled(fixedDelayString = "${app.order.expire-scan-ms:60000}",
+            initialDelayString = "${app.order.expire-initial-delay-ms:30000}")
+    @Transactional
+    public void autoCompleteExpiredReceive() {
+        List<OrderRepository.ReceiveExpired> expired = orders.findExpiredPendingReceive(BATCH);
+        int done = 0;
+        for (OrderRepository.ReceiveExpired o : expired) {
+            if (completeReceive(o.id(), o.goodsId(), o.buyerId(), o.sellerId(), o.amount())) {
+                done++;
+            }
+        }
+        if (done > 0) {
+            log.info("[订单超时][DB兜底] 待收货超时自动完成 {} 笔（超过 {} 小时另一方未确认）", done, receiveTimeoutHours);
+        }
+    }
+
     // ---------------- 供延迟队列消费者复用（带二次时间校验） ----------------
 
     /** 延迟队列消费「支付超时」任务；未到真正窗口或状态已变则跳过。 */
@@ -120,6 +141,19 @@ public class OrderExpiryJob {
         return cancelMeet(o.id(), o.goodsId(), o.buyerId(), o.sellerId(), o.amount(), o.paidAt() != null);
     }
 
+    /** 延迟队列消费「待收货超时」任务：到期且仍有一方未确认 → 自动完成并模拟放款。 */
+    @Transactional
+    public boolean consumeReceiveTimeout(String orderId) {
+        var o = orders.findById(orderId).orElse(null);
+        if (o == null || !"pendingReceive".equals(o.status())) {
+            return false;
+        }
+        if (o.receiveDueAt() != null && o.receiveDueAt().isAfter(LocalDateTime.now())) {
+            return false;
+        }
+        return completeReceive(o.id(), o.goodsId(), o.buyerId(), o.sellerId(), o.amount());
+    }
+
     // ---------------- 取消的单一实现 ----------------
 
     private boolean cancelPay(String id, String goodsId, String buyerId, String sellerId) {
@@ -131,6 +165,22 @@ public class OrderExpiryJob {
                 + " 分钟未支付，已自动取消；商品已重新上架。");
         me.addNotification(sellerId, "订单 " + id
                 + " 因买家超时未支付已自动取消，商品已重新上架。");
+        return true;
+    }
+
+    /** 待收货超时：系统代未确认的一方完成 → 订单完成、模拟放款、商品售出、通知双方 */
+    private boolean completeReceive(String id, String goodsId, String buyerId, String sellerId,
+                                    java.math.BigDecimal amount) {
+        if (!orders.autoSettleReceive(id)) {
+            return false;   // 期间双方已确认 / 已被处理，跳过
+        }
+        payments.markSettled(id);
+        goods.markSoldOutIfReserved(goodsId);
+        String msg = "订单 " + id + " 超过 " + receiveTimeoutHours
+                + " 小时另一方仍未确认，系统已自动完成，模拟资金 " + Fmt.money(amount)
+                + " 已结算给卖家（模拟放款）。";
+        me.addNotification(buyerId, msg);
+        me.addNotification(sellerId, msg);
         return true;
     }
 
