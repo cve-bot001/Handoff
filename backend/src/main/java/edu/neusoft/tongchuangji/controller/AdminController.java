@@ -4,6 +4,7 @@ import edu.neusoft.tongchuangji.common.ApiResponse;
 import edu.neusoft.tongchuangji.common.SessionUtil;
 import edu.neusoft.tongchuangji.dto.Requests;
 import edu.neusoft.tongchuangji.service.AdminService;
+import edu.neusoft.tongchuangji.service.AuditService;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,9 +28,11 @@ import java.util.List;
 public class AdminController {
 
     private final AdminService admin;
+    private final AuditService audit;
 
-    public AdminController(AdminService admin) {
+    public AdminController(AdminService admin, AuditService audit) {
         this.admin = admin;
+        this.audit = audit;
     }
 
     /** P20 待办台：待审核商品 + 待处理举报（按对象合并、带被举报次数） */
@@ -89,5 +92,17 @@ public class AdminController {
     @PostMapping("/users/{id}/unban")
     public ApiResponse<AdminService.AdminUserDetail> unban(@PathVariable String id, HttpSession session) {
         return ApiResponse.ok(admin.unbanUser(SessionUtil.currentUserId(session), id));
+    }
+
+    /** P23 操作审计日志：仅管理员；按操作人/路径过滤，分页倒序 */
+    @GetMapping("/audits")
+    public ApiResponse<AuditService.AuditPage> audits(
+            @RequestParam(required = false) String actor,
+            @RequestParam(required = false) String path,
+            @RequestParam(required = false, defaultValue = "1") int page,
+            @RequestParam(required = false, defaultValue = "20") int size,
+            HttpSession session) {
+        admin.requireAdmin(SessionUtil.currentUserId(session));
+        return ApiResponse.ok(audit.list(actor, path, page, size));
     }
 }

@@ -139,12 +139,14 @@ orders 1 ── n payment         每次模拟支付尝试一条流水（至多�
 | `amount` | DECIMAL(10 | 成交额（元） |
 | `meet_place` | VARCHAR(80) | 面交地点（只能选校内公共地点白名单，BR04） |
 | `meet_at` | DATETIME | 约定面交时间（BR10 起算点；超过 24 小时双方均未确认自动取消 + 模拟退款） |
+| `receive_due_at` | DATETIME | 待收货自动完成到期时间（一方确认后起算；默认 7 天，到期自动完成并模拟放款，2026-12-28 补） |
 | `buyer_ok` | TINYINT(1) | 买方已确认 |
 | `seller_ok` | TINYINT(1) | 卖方已确认 |
 | `escrowed` | TINYINT(1) | 资金已托管（模拟） |
 | `contact_phone` | VARCHAR(20) | 托管后可见的联系方式快照（BR12） |
 | `reviewed` | TINYINT(1) | 已评价 |
 | `cancel_reason` | VARCHAR(160) | — |
+| `canceled_by` | VARCHAR(16) | 取消发起方：buyer / seller / system（2026-12-28 补） |
 | `pay_request_no` | VARCHAR(40) | 最近一次支付请求号（回执号；成功时也写入） |
 | `pay_method` | VARCHAR(16) | 模拟支付方式：campus / wechat / alipay |
 | `paid_at` | DATETIME | 模拟支付成功时间 |
@@ -270,3 +272,36 @@ orders 1 ── n payment         每次模拟支付尝试一条流水（至多�
 | `responders` | INT | 响应人数 |
 | `is_open` | TINYINT(1) | — |
 | `created_at` | DATETIME | — |
+
+### `audit_log`（2026-12-22 补）
+
+操作审计日志：只追加、不修改、不删除，事后可追溯。所有写请求（POST/PUT/DELETE/PATCH）
+由 `AuditInterceptor` 在 `afterCompletion` 落库，无论成功/失败/抛异常都留痕；只记 query string，
+不记请求体（避免密码入库）。管理端 P23 提供分页查询（仅管理员）。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | BIGINT | 自增主键 |
+| `actor_id` | VARCHAR(16) | 操作人编号 Uxx / A01 / `anonymous` |
+| `actor_name` | VARCHAR(32) | 操作人昵称快照 |
+| `method` | VARCHAR(8) | HTTP 方法 |
+| `path` | VARCHAR(160) | 请求路径 |
+| `detail` | VARCHAR(500) | 请求参数摘要（query string，脱敏） |
+| `ip` | VARCHAR(64) | 来源 IP（支持 X-Forwarded-For） |
+| `status` | INT | HTTP 响应码 |
+| `cost_ms` | INT | 耗时毫秒 |
+| `created_at` | DATETIME | 操作时间 |
+
+### Redis 键空间（2026-12-22 补，非 DB 表）
+
+会话与限流等运行时状态放在 Redis（AOF 持久化，重启不丢）：
+
+| Key | 类型 | 说明 |
+| --- | --- | --- |
+| `tcj:sess:*` | Hash | Spring Session 会话（namespace `tcj:sess`，TTL 2h） |
+| `tcj:login:fail:{phone}` | String | 登录失败计数，窗口 10 分钟 |
+| `tcj:login:fail:{phone}:lock` | String | 登录锁定标记，TTL 10 分钟 |
+| `tcj:rate:{dimension}:{identity}` | String | 接口限流计数，窗口 60 秒 |
+| `tcj:order:delay` | ZSET | 订单超时延迟队列，member=`pay:O01`/`meet:O01`/`receive:O01`，score=到期 epoch 毫秒 |
+| `tcj:remind:{orderId}:{uid}` | String | 提醒冷却标记（TTL 1 小时，2026-12-28 补） |
+| `tcj:ws:pubsub` | Pub/Sub 频道 | WebSocket 跨实例广播（2026-12-28 补），消息 JSON `{origin, uid, type, payload}` |

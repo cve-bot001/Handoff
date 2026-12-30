@@ -9,9 +9,9 @@
 | --- | --- |
 | ![商品详情](docs/screenshots/detail.jpg) | ![求购广场](docs/screenshots/wants.jpg) |
 
-**技术栈**：Java 21 · Spring Boot 3.5 · JdbcTemplate（不用 JPA）· MySQL 5.7 · 原生 HTML5/CSS/JS（无构建，双端同源）
+**技术栈**：Java 21 · Spring Boot 3.5 · JdbcTemplate（不用 JPA）· MySQL 5.7 · Redis（会话 / 限流 / 登录计数 / 延迟队列 / Pub/Sub）· WebSocket（实时推送）· 原生 HTML5/CSS/JS（无构建，双端同源）
 
-**几个数字**：9 个模块 · P0—P22（含管理端 P20—P22）· 45 条用户故事 · 17 条业务规则 · 接口冒烟 82 项 / 端到端 100 项 / 治理风控专项 79 项 + 管理端界面 35 项 / 模拟支付专项 66 项 + 支付界面 22 项 / 交易与审核闭环专项 67 项 + 闭环界面 22 项断言
+**几个数字**：9 个模块 · P0—P23（含管理端 P20—P23）· 45 条用户故事 · 17 条业务规则 · 18 个自动化套件共 680 项断言：接口冒烟 82 / 端到端 100 / 治理风控 79 + 管理端界面 35 / 模拟支付 66 + 支付界面 22 / 交易与审核闭环 67 + 闭环界面 28 / 基础设施 21 / WebSocket 20（跨实例 21） / 功能补全 28 + 补全界面 19 / 待收货超时 17 / 双方流程 23 / 订单超时 9 / 发布 17 / 分类 10 / 详情 15 / JUnit 单测 22
 
 **设计语言**：Neo-brutalism「纸面 ＋ 墨黑描边 ＋ 硬投影 ＋ 贴纸黄」，独立主题层，删一行 `<link>` 即回到青绿版
 
@@ -21,7 +21,7 @@
 
 ## 一、怎么跑起来
 
-前置：JDK 21、Maven（本机用 IDEA 自带的 maven3）、MySQL 5.7（phpstudy）。
+前置：JDK 21、Maven（本机用 IDEA 自带的 maven3）、MySQL 5.7（phpstudy）、Redis 7（Docker 或本机；会话 / 限流 / 登录计数 / 延迟队列都依赖它，未启动后端会失败）。
 
 ```bash
 # 【最省事】一条命令：起 MySQL → （--reset 则复位）→ 起后端 → 等它就绪
@@ -42,6 +42,13 @@ bash tools/run.sh 8081
 #    http://127.0.0.1:8081/
 ```
 
+> **Redis（2026-12-22 起必需）**：会话、登录失败计数、接口限流、订单延迟队列、WebSocket 跨实例广播都放在 Redis。
+> 本机用 Docker 起：`docker run -d --name tcj-redis -p 6379:6379 redis:7-alpine --appendonly yes`。
+> 国内直连 Docker Hub 拉不到镜像时，先拉 `docker.m.daocloud.io/library/redis:7-alpine` 再 `docker tag` 成 `redis:7-alpine`。
+> Docker 起不来时可用便携版 Windows Redis（放在 `artifacts/redis/`，不入库）：
+> `artifacts/redis/redis-server.exe --port 6379 --appendonly yes --dir artifacts/redis`。
+> Redis 没起来后端会启动失败，`/api/health` 也通不过。
+>
 > **`serve.py` 的两个用处**：一是省掉每次重新踩下面的坑；二是体检——
 > `python tools/serve.py --check` 只报告「MySQL 在不在、服务在不在」，不动任何东西。
 >
@@ -82,7 +89,25 @@ NODE_PATH=<node_modules> node tools/_check_payment_e2e.js   # 22 项收银台/�
 
 # 交易与审核闭环专项（平台审核 → 上架展示 → 下单占用 → 确定面交 → 完成/BR10 超时）
 python tools/_check_lifecycle.py      # 67 项接口/规则断言（内部先复位数据库，含 BR10 定时任务等待约 1 分钟）
-NODE_PATH=<node_modules> node tools/_check_lifecycle_e2e.js   # 22 项审核/面交/售出界面端到端（先复位）
+NODE_PATH=<node_modules> node tools/_check_lifecycle_e2e.js   # 28 项审核/面交/售出界面端到端（含确认弹层/角色徽标，先复位）
+
+# 基础设施专项（Redis 会话 / 登录计数 / 接口限流 / 审计日志 / 延迟队列，21 项；需服务在跑）
+python tools/_check_infra.py
+
+# WebSocket 实时化专项（握手鉴权 / 心跳 / 聊天与通知推送 / 跨实例广播，20—21 项；第二个参数可选，填第二实例验证 Pub/Sub）
+python tools/_check_ws.py http://127.0.0.1:8081
+python tools/_check_ws.py http://127.0.0.1:8081 http://127.0.0.1:8082
+
+# 功能补全专项（修改密码 / 求购关闭与编辑 / 审计接口与权限，28 项；界面端到端 19 项）
+python tools/_check_complete.py
+NODE_PATH=<node_modules> node tools/_check_complete_e2e.js
+
+# 双方流程完善专项（待收货超时兜底 17 项；催付/提醒冷却/取消置责/双盲评价 23 项）
+python tools/_check_receive_timeout.py
+python tools/_check_party_flow.py
+
+# 后端单元测试（JUnit 5 + Mockito，22 项；不需要起服务）
+cd backend && <IDEA maven3>/bin/mvn.cmd -s D:\maven\settings.xml -B test
 ```
 
 > **为什么推荐 `verify_all.py`，而不是直接跑两个套件**：这两个套件都会**改数据**
@@ -148,14 +173,15 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 │  └─ src/main/
 │     ├─ java/edu/neusoft/tongchuangji/
 │     │  ├─ common/           ApiResponse / BizException / 全局异常 / 密码散列 / 脱敏
-│     │  ├─ config/           拦截器（身份）+ Web 配置（静态资源、上传映射）
+│     │  ├─ config/           拦截器（身份／限流／审计）+ Web 配置（静态资源、上传映射）
 │     │  ├─ controller/       auth / meta / goods / chat / orders / me / upload / admin
 │     │  ├─ dto/              对外视图与请求体（校验消息都是给人看的话）
 │     │  ├─ repository/       JdbcTemplate，SQL 全部可见可审
-│     │  └─ service/          业务规则（BR01—BR17 落在这里；RiskControl / AdminService / 定时任务）
+│     │  ├─ service/          业务规则（BR01—BR17 落在这里；RiskControl / AdminService / 定时任务／Redis 计数与延迟队列）
+│     │  └─ ws/               WebSocket 实时推送（WsConfig / WsHub / 握手鉴权 / Redis Pub/Sub 广播）
 │     └─ resources/application.yml
 ├─ database/
-│  ├─ schema.sql              建表（16 张表）
+│  ├─ schema.sql              建表（17 张表，含 audit_log）
 │  └─ data.sql                种子数据（7 用户含内置管理员 / 15 商品含 2 件待审核 / 6 订单 / 11 消息 / 4 举报）
 ├─ tools/                     启动、构建、验证、截图、录制
 │  ├─ serve.py                一键起环境（MySQL → 后端 → 健康自检）；--check 只体检
@@ -163,12 +189,19 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 │  ├─ mvn.sh / run.sh         构建与启动（显式 --server.port）
 │  ├─ verify_all.py           全量验证（推荐入口）：复位 → 健康 → 冒烟 → 端到端
 │  ├─ smoke_api.py            接口冒烟：82 项断言
+│  ├─ _check_infra.py         基础设施专项：21 项（会话/计数/限流/审计/延迟队列）
+│  ├─ _check_ws.py            WebSocket 专项：20 项（含跨实例 21 项）
+│  ├─ _check_complete.py      功能补全接口专项：28 项
+│  ├─ _check_complete_e2e.js  功能补全界面端到端：19 项
+│  ├─ _check_receive_timeout.py  待收货超时自动完成专项：17 项
+│  ├─ _check_party_flow.py    双方流程专项：23 项（催付/冷却/置责/双盲评价）
 │  └─ e2e.js                  浏览器端到端：100 项断言 + 截图
 ├─ artifacts/                 过程产物，全部 gitignored
 │  ├─ screenshots/            各轮改版截图、端到端截图
 │  ├─ video/                  演示视频、配音、场景表
 │  ├─ logs/                   服务与验证日志
 │  └─ style-demo/             四套视觉选型样品（A/B/C/D）
+├─ .github/workflows/ci.yml   GitHub Actions CI（JDK 21 + Maven package + jar 归档）
 ├─ .gitignore / .editorconfig
 ├─ LICENSE                    MIT
 └─ README.md
@@ -187,8 +220,8 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 | 决策 | 理由 |
 |---|---|
 | **JdbcTemplate，不用 JPA** | SQL 全部摊开可见可审，和底图的数据口径能一一对上；课程项目里「看得懂的 SQL」比「自动化的 ORM」值钱 |
-| **身份只认服务端会话** | 登录成功后只在 session 里放一个用户 id，之后每次请求由拦截器＋数据库确定「你是谁」。请求体里写「我是 U01」没有用（BR11） |
-| **HTTP 状态码表达请求结果** | 401 未登录 / 403 越权或未认证 / 400 校验失败 / 404 不存在 / 409 状态冲突 / 402 支付失败 / 429 登录失败次数过多（5 次锁 10 分钟）。body 里的 code 表达业务码（前三位=HTTP 状态码） |
+| **身份只认服务端会话** | 登录成功后只在 session 里放一个用户 id，存 Redis（Spring Session Redis，key `tcj:sess:*`，2 小时过期），后端重启后 Cookie 仍有效；之后每次请求由拦截器＋数据库确定「你是谁」。请求体里写「我是 U01」没有用（BR11） |
+| **HTTP 状态码表达请求结果** | 401 未登录 / 403 越权或未认证 / 400 校验失败 / 404 不存在 / 409 状态冲突 / 402 支付失败 / 429 登录失败次数过多（5 次锁 10 分钟）或接口限流（42900）。body 里的 code 表达业务码（前三位=HTTP 状态码） |
 | **校验消息写成用户能看懂的话** | `@Valid` 的 message 会被全局异常处理器原样返回，前端逐字段标红点名，不说「操作失败」 |
 | **PBKDF2-SHA256（12 万轮）** | JDK 自带，不用引依赖；散列值格式 `PBKDF2$轮数$salt$hash` |
 | **访客放行按「GET + 白名单前缀」** | S01 要求不登录也能浏览。早期按路径前缀整条放行，结果未登录的 POST 会先跑到参数校验拿 400，而不是 401 —— 已改成按方法区分，报错第一句就是「还没登录」 |
@@ -312,9 +345,30 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 - **订单超时自动取消（2026-12-14）**：下单即锁商品，买家超过 30 分钟不付款时，
   定时任务把订单置为已取消、商品放回在售，并给买卖双方各发一条通知。
   取消与释放都带前置状态（`pendingPay` / `reserved`），和用户刚点的付款/取消抢不到时不覆盖。
-- **登录防爆破（2026-11-15）**：同一手机号连续失败 5 次锁 10 分钟，返回 429 / `40108`；
-  成功登录清零。内存计数（重启即清），课程场景够用。
+- **登录防爆破（2026-11-15，2026-12-22 迁 Redis）**：同一手机号连续失败 5 次锁 10 分钟，返回 429 / `40108`；
+  成功登录清零。计数存 Redis（`tcj:login:fail:*`，带 TTL），重启不丢、多实例共享。
 - 未认证被服务端拦（BR01）：发布 403、私聊 403、下单 403
+
+**基础设施（2026-12-22 补）**
+
+- **Redis 会话**：Spring Session Redis 接管 `HttpSession`，key 前缀 `tcj:sess`、TTL 2 小时；后端重启后浏览器 Cookie 仍有效，不再一重启就全员掉登录。
+- **登录失败计数**：从内存 `ConcurrentHashMap` 迁到 Redis `INCR` + `EXPIRE`（`tcj:login:fail:*`）：连续失败 5 次锁 10 分钟，重启不丢、多实例共享；成功登录清零。
+- **接口限流**：Redis 固定窗口（`tcj:rate:{维度}:{身份}`）——登录按 IP 10/分、写按 uid 500/分、读按 IP 3000/分；超限 HTTP 429 / 业务码 `42900`。
+- **操作审计日志**：所有写请求经 `AuditInterceptor.afterCompletion` 落 `audit_log`（actor / method / path / status / cost_ms / IP，不记请求体避免密码入库）；管理端 P23 `GET /api/admin/audits` 支持按人/路径检索与分页，仅管理员可见。前端页面未做，先提供 API。
+- **订单超时延迟队列**：Redis ZSET `tcj:order:delay`（member `pay:O01` / `meet:O01`，score 为到期毫秒）为主、DB 扫表兜底；下单/支付/取消/完成同步入队或移除任务，并二次校验状态与时间防误杀。诊断接口 `GET /api/meta/delay-queue`。
+- **单元测试 + CI**：JUnit 5 + Mockito 22 项（口令散列 / 金额格式 / 风控 / 限流 / 登录计数）；`.github/workflows/ci.yml`：JDK 21 + Maven package + jar 归档。
+- **WebSocket 实时推送（2026-12-28 补）**：`/ws` 端点，握手从 Redis 会话取 `TCJ_UID`（匿名 401、封禁 403）；聊天消息与站内通知实时推给对端；跨实例经 Redis Pub/Sub 频道 `tcj:ws:pubsub` 广播；前端 `js/ws.js` 断线重连 + 心跳，5 秒轮询保留为降级兜底；诊断 `GET /api/meta/ws`。
+- **P23 审计日志页面（2026-12-28 补）**：`#/admin/audits`，管理端导航新增「审计日志」，按操作人 / 路径过滤 + 分页。
+- **修改密码（2026-12-28 补）**：`POST /api/auth/password`，设置页「账号安全 → 修改密码」弹层（校验当前密码）。
+- **求购关闭与编辑（2026-12-28 补）**：`PUT /api/wants/{id}`、`POST /api/wants/{id}/close`；求购广场里自己的进行中求购出现「编辑 / 关闭」。
+- **浏览历史（2026-12-28 补）**：个人中心入口 `#/history`，localStorage 最多 30 条、可清空。
+- **发布草稿箱（2026-12-28 补）**：发布页文字字段写 localStorage，离开再回来自动恢复，可手动「清空草稿」。
+- **双方流程完善（2026-12-28 续）**：
+  - 待收货超时兜底：一方确认后另一方 7 天（`app.order.receive-timeout-hours`）仍未确认 → 系统自动完成、模拟放款、商品售出、通知双方（Redis 延迟队列 `receive:{orderId}` + DB 扫表兜底），消除「一方确认后订单卡死」。
+  - 确认前二次确认弹层（写明放款后果）、订单详情角色徽标（你是买家/卖家）与双方确认状态并排展示、待收货显示自动完成时限；收到通知时订单详情自动刷新。
+  - 待付款卖家可「提醒买家付款」；提醒加 1 小时冷却（Redis `tcj:remind:*`，重复 429 / 42900）。
+  - 取消置责 `canceledBy`（buyer / seller / system），订单详情与列表标明谁取消。
+  - 双盲评价：同一订单的评价需双方都提交（或提交满 7 天）后才在信誉页公开，评价通知不携带原文。
 
 **未实现（底图里有、本版没做）**
 
@@ -328,10 +382,10 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 | 学生认证页独立页 | P02 | 认证表单以弹层提供（个人中心/设置均可进入），仍未拆成独立路由 |
 | ~~设置~~ | P18 | **已实现**（2026-10-27）：通知/隐私/校区/反馈/注销；管理端相关项除外 |
 | ~~管理端~~ | P20—P22 | **已实现**（2026-12-16）：内置管理员 A01、待办台、举报处置（驳回/下架/警告/封禁）、用户管理（检索/筛选/封禁/解禁）、商品审核与内容风控；见上方「治理与风控」 |
-| 求购关闭 | P16 | **响应已实现**（「我有货，聊聊」）；**关闭/编辑自己发的求购未做**（列表里已关闭的条目只能看） |
-| 草稿箱 | P08 | 未做：发布页没有「存草稿」，填一半关掉就没了 |
-| 浏览历史 | P15 | 未做：收藏有，看过的商品没有留痕 |
-| 修改/找回密码 | P18 | 未做：设置页「账号安全」只有注销 |
+| ~~求购关闭~~ | P16 | **已实现**（2026-12-28）：`PUT /api/wants/{id}` 编辑、`POST /api/wants/{id}/close` 关闭，求购广场里自己的进行中求购带「编辑 / 关闭」 |
+| ~~草稿箱~~ | P08 | **已实现**（2026-12-28）：发布页文字字段自动存 localStorage，离开再回来自动恢复，可手动清空（图片不进草稿） |
+| ~~浏览历史~~ | P15 | **已实现**（2026-12-28）：个人中心「浏览历史」`#/history`，localStorage 最多 30 条 |
+| ~~修改密码~~ | P18 | **已实现**（2026-12-28）：设置页「账号安全 → 修改密码」；**找回密码未做**（无短信通道） |
 
 ---
 
@@ -344,3 +398,4 @@ handoff/                      仓库根（本地目录名仍是 系统实现/）
 | Maven 中央仓库 0.47 MB/s | 用 `D:\maven\settings.xml` 指到华为云镜像（4.3 MB/s），本地仓库也放 D 盘 |
 | `SERVER__PORT=64674` 环境变量 | 见第一节，启动必须显式 `--server.port=8080` |
 | 临时文件不许放 C 盘 | 所有日志/cookie/构建产物都在 `D:\maven\` 或项目目录内 |
+| Redis 用 Docker 起 | 镜像拉不动用 `docker.m.daocloud.io/library/redis:7-alpine` 再 tag；Docker CLI 在 bash 里报 `env: sh: No such file or directory`，用 Python `subprocess` 调 `D:/Docker/Docker/resources/bin/docker.EXE` |

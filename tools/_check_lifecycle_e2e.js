@@ -153,6 +153,11 @@ async function login(page, phone) {
   /* ---------- 3. 单方确认 → 待收货 → 提醒对方 → 双方确认完成 ---------- */
   console.log("\n[3] 确定面交：单方确认 → 提醒对方 → 双方确认完成");
   await p1.click('[data-what="确认收货"]');
+  await p1.waitForSelector("[data-confirm-ok]", { timeout: 5000 });
+  ok("确认收货前弹二次确认层（写明放款后果）",
+    /确认已经收到商品/.test(await p1.locator(".modal").innerText()) &&
+    /单方确认不会立刻完成/.test(await p1.locator(".modal").innerText()));
+  await p1.click("[data-confirm-ok]");
   await p1.waitForFunction(() => {
     const t = (document.querySelector(".page") || {}).innerText || "";
     return /待收货/.test(t) && /还没确认/.test(t) && /提醒对方/.test(t);
@@ -161,6 +166,11 @@ async function login(page, phone) {
   const prTxt = await p1.locator(".page").innerText();
   ok("买家单方确认后进入待收货，并点名卖家还没确认",
     /待收货/.test(prTxt) && /还没确认/.test(prTxt), prTxt.split("\n").slice(0, 3).join(" | "));
+  ok("订单详情显示「你是买家」角色徽标", /你是买家/.test(await p1.locator(".ord-role-badge").innerText()));
+  const okChips = await p1.locator(".ord-ok-chip").allInnerTexts();
+  ok("双方确认状态并排显示（买家已确认 / 卖家未确认）",
+    okChips.some(t => /买家已确认/.test(t)) && okChips.some(t => /卖家未确认/.test(t)), okChips.join(" / "));
+  ok("待收货显示自动完成时限提示", /自动完成并模拟放款/.test(prTxt));
   ok("待收货（已确认方）出现「提醒对方」按钮",
     (await p1.locator('[data-what="提醒对方"]').count()) === 1);
   await p1.click('[data-what="提醒对方"]');
@@ -177,7 +187,11 @@ async function login(page, phone) {
   await p2.waitForTimeout(800);
   ok("卖家在待收货订单里看到「确认已交付」",
     (await p2.locator('[data-what="确认已交付"]').count()) === 1);
+  ok("卖家视角订单详情显示「你是卖家」", /你是卖家/.test(await p2.locator(".ord-role-badge").innerText()));
   await p2.click('[data-what="确认已交付"]');
+  await p2.waitForSelector("[data-confirm-ok]", { timeout: 5000 });
+  ok("确认已交付前弹二次确认层", /确认已经把商品交给买家/.test(await p2.locator(".modal").innerText()));
+  await p2.click("[data-confirm-ok]");
   await p2.waitForTimeout(1400);
   const doneTxt = await p2.locator(".page").innerText();
   ok("双方确认后订单已完成并显示模拟放款", /已完成/.test(doneTxt) && /模拟放款/.test(doneTxt));
@@ -226,7 +240,7 @@ async function login(page, phone) {
   console.log("通过 " + pass + " 项，失败 " + fail + " 项");
   console.log("=========================================");
 
-  await c1.close(); await c2.close(); await cAdm.close(); await cm.close();
+  [c1, c2, cAdm, cm].forEach(c => c.close().catch(() => {}));   // 不 await：部分环境 close 会挂住
   process.exit(fail ? 1 : 0);
 })().catch(e => {
   console.error("FATAL", e);

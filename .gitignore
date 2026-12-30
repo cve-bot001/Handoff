@@ -26,3 +26,6 @@ Thumbs.db
 # ---------- 本地私有配置（如需覆盖数据库密码） ----------
 backend/src/main/resources/application-local.yml
 .env
+artifacts/redis/
+__pycache__/
+*.pyc

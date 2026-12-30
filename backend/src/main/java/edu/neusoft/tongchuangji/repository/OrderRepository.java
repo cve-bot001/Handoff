@@ -17,15 +17,16 @@ public class OrderRepository {
 
     public record OrderRow(String id, String goodsId, String buyerId, String sellerId, String status,
                            BigDecimal amount, String meetPlace, LocalDateTime meetAt,
+                           LocalDateTime receiveDueAt,
                            boolean buyerOk, boolean sellerOk,
                            boolean escrowed, String contactPhone, boolean reviewed, String cancelReason,
-                           String payRequestNo, String payMethod, LocalDateTime paidAt,
+                           String canceledBy, String payRequestNo, String payMethod, LocalDateTime paidAt,
                            LocalDateTime refundedAt, LocalDateTime settledAt, LocalDateTime createdAt) {
     }
 
     private static final String COLS =
-            "id,goods_id,buyer_id,seller_id,status,amount,meet_place,meet_at,buyer_ok,seller_ok,escrowed,"
-                    + "contact_phone,reviewed,cancel_reason,pay_request_no,pay_method,paid_at,"
+            "id,goods_id,buyer_id,seller_id,status,amount,meet_place,meet_at,receive_due_at,buyer_ok,seller_ok,escrowed,"
+                    + "contact_phone,reviewed,cancel_reason,canceled_by,pay_request_no,pay_method,paid_at,"
                     + "refunded_at,settled_at,created_at";
 
     private static final RowMapper<OrderRow> MAPPER = OrderRepository::map;
@@ -44,10 +45,10 @@ public class OrderRepository {
     private static OrderRow map(ResultSet rs, int i) throws SQLException {
         return new OrderRow(rs.getString("id"), rs.getString("goods_id"), rs.getString("buyer_id"),
                 rs.getString("seller_id"), rs.getString("status"), rs.getBigDecimal("amount"),
-                rs.getString("meet_place"), ts(rs, "meet_at"),
+                rs.getString("meet_place"), ts(rs, "meet_at"), ts(rs, "receive_due_at"),
                 rs.getBoolean("buyer_ok"), rs.getBoolean("seller_ok"),
                 rs.getBoolean("escrowed"), rs.getString("contact_phone"), rs.getBoolean("reviewed"),
-                rs.getString("cancel_reason"), rs.getString("pay_request_no"), rs.getString("pay_method"),
+                rs.getString("cancel_reason"), rs.getString("canceled_by"), rs.getString("pay_request_no"), rs.getString("pay_method"),
                 ts(rs, "paid_at"), ts(rs, "refunded_at"), ts(rs, "settled_at"), ts(rs, "created_at"));
     }
 
@@ -137,9 +138,21 @@ public class OrderRepository {
     }
 
     /** 取消：只允许在「待付款 / 待面交（双方均未确认）」时取消；待收货之后不允许直接取消（S43） */
-    public boolean cancelIfOpen(String id, String reason) {
-        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
-                + "WHERE id=? AND status IN ('pendingPay','pendingMeet')", reason, id) == 1;
+    public boolean cancelIfOpen(String id, String reason, String canceledBy) {
+        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=?, canceled_by=? "
+                + "WHERE id=? AND status IN ('pendingPay','pendingMeet')", reason, canceledBy, id) == 1;
+    }
+
+    /** 待收货起算：一方确认后记录「到期自动完成」的时间（防另一方永远不确认把订单卡死） */
+    public void setReceiveDue(String id, LocalDateTime dueAt) {
+        jdbc.update("UPDATE orders SET receive_due_at=? WHERE id=? AND status='pendingReceive'",
+                dueAt == null ? null : Timestamp.valueOf(dueAt), id);
+    }
+
+    /** 待收货超时兜底：到期仍是一方确认状态 → 自动完成并写模拟放款时间（带前置状态防重复） */
+    public boolean autoSettleReceive(String id) {
+        return jdbc.update("UPDATE orders SET buyer_ok=1, seller_ok=1, status='done', settled_at=NOW() "
+                + "WHERE id=? AND status='pendingReceive'", id) == 1;
     }
 
     /** 已支付订单取消 → 记录模拟退款时间（BR15） */
@@ -177,7 +190,7 @@ public class OrderRepository {
      * 定时任务与用户操作会同时发生（刚点付款 / 刚点取消），靠影响行数判断谁先到。
      */
     public boolean cancelIfPendingPay(String id, String reason) {
-        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
+        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=?, canceled_by='system' "
                 + "WHERE id=? AND status='pendingPay'", reason, id) == 1;
     }
 
@@ -207,7 +220,26 @@ public class OrderRepository {
     }
 
     public boolean cancelIfPendingMeet(String id, String reason) {
-        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=? "
+        return jdbc.update("UPDATE orders SET status='canceled', cancel_reason=?, canceled_by='system' "
                 + "WHERE id=? AND status='pendingMeet' AND buyer_ok=0 AND seller_ok=0", reason, id) == 1;
+    }
+
+    /* ---------------- 待收货超时（一方确认后另一方长期不确认） ---------------- */
+
+    public record ReceiveExpired(String id, String goodsId, String buyerId, String sellerId,
+                                 BigDecimal amount) {
+    }
+
+    /** 待收货且已到到期时间（receive_due_at 已过）的订单 */
+    public List<ReceiveExpired> findExpiredPendingReceive(int limit) {
+        return jdbc.query("""
+                SELECT id,goods_id,buyer_id,seller_id,amount FROM orders
+                WHERE status='pendingReceive' AND receive_due_at IS NOT NULL AND receive_due_at < NOW()
+                ORDER BY receive_due_at
+                LIMIT ?
+                """, (rs, i) -> new ReceiveExpired(
+                        rs.getString("id"), rs.getString("goods_id"),
+                        rs.getString("buyer_id"), rs.getString("seller_id"), rs.getBigDecimal("amount")),
+                limit);
     }
 }

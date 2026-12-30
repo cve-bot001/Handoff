@@ -16,12 +16,17 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 public class WebConfig implements WebMvcConfigurer {
 
     private final AuthInterceptor authInterceptor;
+    private final RateLimitInterceptor rateLimitInterceptor;
+    private final AuditInterceptor auditInterceptor;
 
     @Value("${app.session-user-key}")
     private String sessionKey;
 
-    public WebConfig(AuthInterceptor authInterceptor) {
+    public WebConfig(AuthInterceptor authInterceptor, RateLimitInterceptor rateLimitInterceptor,
+                     AuditInterceptor auditInterceptor) {
         this.authInterceptor = authInterceptor;
+        this.rateLimitInterceptor = rateLimitInterceptor;
+        this.auditInterceptor = auditInterceptor;
     }
 
     @Override
@@ -33,6 +38,12 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/auth/register",
                         "/api/auth/logout"
                 );
+        // 限流排在鉴权之后：拿到 request 里的 uid，按「人」而不是按 IP 计数更公平
+        registry.addInterceptor(rateLimitInterceptor)
+                .addPathPatterns("/api/**");
+        // 审计排在最后：afterCompletion 里能拿到已确定的 uid 与响应状态码
+        registry.addInterceptor(auditInterceptor)
+                .addPathPatterns("/api/**");
     }
 
     /** 供 Controller 统一读取会话键名 */

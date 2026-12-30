@@ -131,12 +131,14 @@ CREATE TABLE `orders` (
   `amount`        DECIMAL(10,2) NOT NULL COMMENT '成交额（元）',
   `meet_place`    VARCHAR(80)   NULL COMMENT '面交地点（只能选校内公共地点，BR04）',
   `meet_at`       DATETIME      NULL COMMENT '约定面交时间（BR10 起算点）',
+  `receive_due_at` DATETIME     NULL COMMENT '待收货自动完成到期时间（一方确认后起算）',
   `buyer_ok`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '买方已确认',
   `seller_ok`     TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '卖方已确认',
   `escrowed`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '资金已托管（模拟）',
   `contact_phone` VARCHAR(20)   NULL COMMENT '托管后可见的联系方式快照（BR12）',
   `reviewed`      TINYINT(1)    NOT NULL DEFAULT 0 COMMENT '已评价',
   `cancel_reason` VARCHAR(160)  NULL,
+  `canceled_by`   VARCHAR(16)   NULL COMMENT '取消发起方：buyer / seller / system',
   `pay_request_no` VARCHAR(40)  NULL COMMENT '支付请求号（最近一次，回执用）',
   `pay_method`    VARCHAR(16)   NULL COMMENT '模拟支付方式：campus / wechat / alipay',
   `paid_at`       DATETIME      NULL,
@@ -287,6 +289,28 @@ CREATE TABLE `report` (
   KEY `idx_report_target` (`target_type`,`target_id`),
   KEY `idx_report_status` (`status`,`target_type`,`target_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='举报（用户提交，管理端处置留痕）';
+
+-- ------------------------------------------------------------
+-- 操作审计日志（管理端可查）
+--   actor_id：操作人编号（登录用户 Uxx / 管理员 A01 / anonymous 访客）
+--   method+path：一次写操作；status：HTTP 响应码；detail：请求参数摘要（脱敏后）
+-- ------------------------------------------------------------
+DROP TABLE IF EXISTS `audit_log`;
+CREATE TABLE `audit_log` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT,
+  `actor_id`   VARCHAR(16)  NOT NULL COMMENT '操作人编号；anonymous=未登录',
+  `actor_name` VARCHAR(32)  NULL     COMMENT '操作人昵称快照',
+  `method`     VARCHAR(8)   NOT NULL COMMENT 'HTTP 方法',
+  `path`       VARCHAR(160) NOT NULL COMMENT '请求路径',
+  `detail`     VARCHAR(500) NULL     COMMENT '请求参数摘要（已脱敏）',
+  `ip`         VARCHAR(64)  NULL     COMMENT '来源 IP',
+  `status`     INT          NOT NULL COMMENT 'HTTP 响应状态码',
+  `cost_ms`    INT          NOT NULL DEFAULT 0 COMMENT '耗时毫秒',
+  `created_at` DATETIME     NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_audit_actor` (`actor_id`,`created_at`),
+  KEY `idx_audit_time` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='操作审计日志';
 
 DROP TABLE IF EXISTS `want`;
 CREATE TABLE `want` (

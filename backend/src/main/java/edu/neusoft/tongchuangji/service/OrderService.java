@@ -15,6 +15,7 @@ import edu.neusoft.tongchuangji.repository.OrderRepository;
 import edu.neusoft.tongchuangji.repository.PaymentRepository;
 import edu.neusoft.tongchuangji.repository.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,8 +27,10 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @Service
 public class OrderService {
@@ -45,13 +48,20 @@ public class OrderService {
     private final AuthService auth;
     private final MeRepository me;
     private final RiskControl risk;
+    private final OrderDelayQueue delayQueue;
+    private final StringRedisTemplate redis;
 
     /** 支付窗口（分钟），与 OrderExpiryJob 共用同一个配置；超过后不允许再付款 */
     @Value("${app.order.pay-timeout-minutes:30}")
     private int payTimeoutMinutes;
 
+    /** 待收货超时（小时）：一方确认后另一方超过该时间仍未确认，系统自动完成并模拟放款 */
+    @Value("${app.order.receive-timeout-hours:168}")
+    private int receiveTimeoutHours;
+
     public OrderService(OrderRepository orders, PaymentRepository payments, GoodsRepository goods,
-                        UserRepository users, AuthService auth, MeRepository me, RiskControl risk) {
+                        UserRepository users, AuthService auth, MeRepository me, RiskControl risk,
+                        OrderDelayQueue delayQueue, StringRedisTemplate redis) {
         this.orders = orders;
         this.payments = payments;
         this.goods = goods;
@@ -59,6 +69,8 @@ public class OrderService {
         this.auth = auth;
         this.me = me;
         this.risk = risk;
+        this.delayQueue = delayQueue;
+        this.redis = redis;
     }
 
     // ---------------- 下单 ----------------
@@ -104,6 +116,8 @@ public class OrderService {
         String buyerName = users.findById(userId).map(UserRepository.UserRow::nickname).orElse("买家");
         me.addNotification(g.sellerId(), "买家「" + buyerName + "」对你的商品《" + g.title()
                 + "》下了订单 " + id + "（待付款），请留意付款与面交通知。");
+        // 延迟队列：登记「支付超时」任务，到点自动取消（精度到秒，不依赖扫表间隔）
+        delayQueue.schedulePay(id, LocalDateTime.now());
 
         return detail(userId, id);
     }
@@ -203,6 +217,9 @@ public class OrderService {
             throw BizException.conflict("这笔订单的状态刚刚变了，请刷新后重试");
         }
         payments.insertSuccess(requestNo, orderId, userId, method, amount);
+        // 延迟队列：支付完成撤掉「支付超时」，改挂「面交超时」（BR10，meetAt + 24h）
+        delayQueue.remove(OrderDelayQueue.PAY, orderId);
+        delayQueue.scheduleMeet(orderId, o.meetAt());
         me.addNotification(o.buyerId(), "订单 " + orderId + " 模拟支付成功，资金已托管（"
                 + Fmt.money(amount) + "）；请按约定时间地点面交。");
         me.addNotification(o.sellerId(), "买家已支付订单 " + orderId + "（模拟托管 "
@@ -237,13 +254,20 @@ public class OrderService {
                 payments.markSettled(orderId);
                 // BR06：成交后商品进入「已售出」，不可再回退到在售
                 goods.markSoldOutIfReserved(o.goodsId());
+                // 延迟队列：订单已完成，撤掉面交超时任务
+                delayQueue.removeAll(orderId);
                 me.addNotification(o.sellerId(), "订单 " + orderId + " 已完成，模拟资金 "
                         + Fmt.money(o.amount()) + " 已结算给卖家（模拟放款）。");
                 me.addNotification(o.buyerId(), "订单 " + orderId + " 已完成，托管资金已模拟放款给卖家。");
             }
         } else if ("pendingMeet".equals(after.status())) {
             // 一方确认了、另一方还没：进入「待收货」，把中间态显式保留下来
-            orders.updateStatusIf(orderId, "pendingMeet", "pendingReceive");
+            if (orders.updateStatusIf(orderId, "pendingMeet", "pendingReceive")) {
+                // 防一方确认后另一方永远不确认：登记到期自动完成（延迟队列 + DB 扫表兜底）
+                LocalDateTime due = LocalDateTime.now().plusHours(receiveTimeoutHours);
+                orders.setReceiveDue(orderId, due);
+                delayQueue.scheduleReceive(orderId, due);
+            }
         }
         return detail(userId, orderId);
     }
@@ -267,7 +291,8 @@ public class OrderService {
                 ? req.reason().trim()
                 : (o.buyerId().equals(userId) ? "买家主动取消" : "卖家主动取消");
 
-        boolean canceled = orders.cancelIfOpen(orderId, reason);
+        String canceledBy = o.buyerId().equals(userId) ? "buyer" : "seller";
+        boolean canceled = orders.cancelIfOpen(orderId, reason, canceledBy);
         if (!canceled) {
             throw BizException.conflict("这笔订单的状态刚刚变了，请刷新后重试");
         }
@@ -286,28 +311,53 @@ public class OrderService {
         }
         // 商品回到在售（带 status='reserved' 前置条件，不覆盖卖家期间做的上下架）
         goods.releaseReserved(o.goodsId());
+        // 延迟队列：订单已结束，撤掉该订单的全部定时任务
+        delayQueue.removeAll(orderId);
         return detail(userId, orderId);
     }
 
     /**
-     * P13 待收货：已确认的一方提醒对方尽快确认。
-     * 只有 pendingReceive（一方已确认）才允许；且只有已确认的那一方能提醒。
+     * 提醒对方（P13）。
+     *  - 待付款（pendingPay）：只有卖家能提醒买家尽快付款；
+     *  - 待收货（pendingReceive，一方已确认）：只有已确认的那一方能提醒另一方确认。
+     * 冷却：同一订单同一人 1 小时内只提醒一次（Redis），避免刷通知。
      */
     @Transactional
     public void remind(String userId, String orderId) {
         OrderRepository.OrderRow o = requireParticipant(userId, orderId);
-        if (!"pendingReceive".equals(o.status())) {
-            throw BizException.conflict("只有在待收货（一方已确认）时才能提醒对方确认");
-        }
         boolean isBuyer = o.buyerId().equals(userId);
-        boolean mineOk = isBuyer ? o.buyerOk() : o.sellerOk();
-        if (!mineOk) {
-            throw BizException.conflict("你还没有确认，请先完成自己的确认");
+        String target;
+        String what;
+        String tail;
+        if ("pendingPay".equals(o.status())) {
+            if (isBuyer) {
+                throw BizException.conflict("只有卖家可以提醒买家付款");
+            }
+            target = o.buyerId();
+            what = "付款";
+            tail = "请尽快完成支付。";
+        } else if ("pendingReceive".equals(o.status())) {
+            boolean mineOk = isBuyer ? o.buyerOk() : o.sellerOk();
+            if (!mineOk) {
+                throw BizException.conflict("你还没有确认，请先完成自己的确认");
+            }
+            target = isBuyer ? o.sellerId() : o.buyerId();
+            what = isBuyer ? "确认已交付" : "确认收货";
+            tail = "双方都确认后订单才完成。";
+        } else {
+            throw BizException.conflict("只有待付款或待收货的订单可以提醒对方");
         }
-        String target = isBuyer ? o.sellerId() : o.buyerId();
-        String what = isBuyer ? "确认已交付" : "确认收货";
+        String key = "tcj:remind:" + orderId + ":" + userId;
+        Boolean first = redis.opsForValue().setIfAbsent(key, "1", Duration.ofHours(1));
+        if (Boolean.FALSE.equals(first)) {
+            Long ttl = redis.getExpire(key, TimeUnit.SECONDS);
+            long min = ttl == null || ttl <= 0 ? 1 : (ttl + 59) / 60;
+            throw new BizException(ErrorCodes.RATE_LIMITED,
+                    "刚提醒过对方，请约 " + min + " 分钟后再试",
+                    HttpStatus.TOO_MANY_REQUESTS);
+        }
         me.addNotification(target, (isBuyer ? "买家" : "卖家") + "提醒你尽快「" + what
-                + "」（订单 " + orderId + "），双方都确认后订单才完成。");
+                + "」（订单 " + orderId + "），" + tail);
     }
 
     // ---------------- 评价 ----------------
@@ -335,8 +385,9 @@ public class OrderService {
         me.insertReview(orderId, target, userId, req.stars(), text);
         me.addCredit(target, "收到评价（订单 " + orderId + "）", 2);
         me.addReputation(target, 2);
-        me.addNotification(target, "收到一条 " + req.stars() + " 星评价（订单 " + orderId + "）"
-                + (text.isEmpty() ? "" : "：" + (text.length() > 40 ? text.substring(0, 40) + "…" : text)));
+        // 双盲：通知里不带评价原文，避免对方先看到内容再评
+        me.addNotification(target, "收到一条 " + req.stars() + " 星评价（订单 " + orderId
+                + "）。双方都提交评价（或满 7 天）后可在信誉页查看内容。");
         orders.markReviewed(orderId);
         return toView(userId, o);
     }
@@ -400,6 +451,9 @@ public class OrderService {
         }
 
         List<String> hints = new ArrayList<>();
+        if ("pendingPay".equals(o.status()) && !isBuyer) {
+            hints.add("等待买家付款，可提醒买家尽快支付");
+        }
         if ("pendingReceive".equals(o.status())) {
             if (isBuyer && o.buyerOk() && !o.sellerOk()) {
                 hints.add("你已确认，卖家「" + (peer == null ? "对方" : peer.nickname()) + "」还没确认");
@@ -474,7 +528,9 @@ public class OrderService {
                 o.refundedAt() != null,
                 o.refundedAt() == null ? null : Fmt.full(o.refundedAt()),
                 o.settledAt() == null ? null : Fmt.full(o.settledAt()),
-                meetAtText);
+                meetAtText,
+                o.canceledBy(),
+                o.receiveDueAt() == null ? null : Fmt.full(o.receiveDueAt()));
     }
 
     /** 供评测/演示：把支付失败也变成一个明确的业务码，而不是 500 */

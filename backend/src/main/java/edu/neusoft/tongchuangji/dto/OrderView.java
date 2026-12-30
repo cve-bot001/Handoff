@@ -25,5 +25,5 @@ public record OrderView(String id, String goodsId, String goodsTitle, String goo
                         String actionPrimary, String actionSecondary,
                         String payMethod, String payMethodLabel, String payRequestNo,
                         boolean refunded, String refundedAt, String settledAt,
-                        String meetAt) {
+                        String meetAt, String canceledBy, String receiveDueAt) {
 }

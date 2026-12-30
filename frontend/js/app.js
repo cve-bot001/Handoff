@@ -392,7 +392,7 @@
       h === "#/notices" ||
       h.indexOf("#/chat") === 0 ||
       h.indexOf("#/me") === 0 || h === "#/credit" ||
-      h === "#/settings" || h.indexOf("#/order/") === 0 ||
+      h === "#/settings" || h === "#/history" || h.indexOf("#/order/") === 0 ||
       h.indexOf("#/admin") === 0;   // 管理端（BR16）：未登录先引导登录，非管理员由服务端 403
   }
   /**
@@ -409,7 +409,7 @@
     if (h.indexOf("#/chat") === 0) return "#/messages";
     if (h === "#/notices") return "#/messages";
     if (h.indexOf("#/me/") === 0) return "#/me";         // 我的发布 / 订单 / 收藏 / 信誉 → 个人中心
-    if (h === "#/settings" || h.indexOf("#/order/") === 0 || h.indexOf("#/edit/") === 0) return "#/me";
+    if (h === "#/settings" || h === "#/history" || h.indexOf("#/order/") === 0 || h.indexOf("#/edit/") === 0) return "#/me";
     if (h.indexOf("#/admin/") === 0) return "#/admin";
     if (h === "#/admin") return "#/me";
     return "#/home";
@@ -448,6 +448,7 @@
   function fail(e, prefix) {
     if (e && e.isAuth) {
       S.me = null;
+      if (window.TCJ_WS) window.TCJ_WS.sync(false);
       S.pending = location.hash;
       location.hash = "#/login";
       toast("登录状态已失效，请重新登录");
@@ -463,6 +464,18 @@
       S.badges = { m: v.unreadMessages, n: v.unreadNotices };
     }).catch(function () { /* 徽标刷新失败不打断主流程 */ });
   }
+
+  /* WebSocket 实时推送回调钩子：ws.js 只做「叫醒」，拉库与渲染仍走这里 */
+  window.__tcj = {
+    refreshBadges: refreshBadges,
+    syncChat: function () { syncChatMessages(); },
+    syncOrder: function () {
+      // 正在看订单详情时，收到通知（如对方确认 / 超时）自动刷新，不用手动 F5
+      var h = location.hash || "";
+      if (h.indexOf("#/order/") === 0) route();
+    },
+    onWsStatus: function (up) { ui.wsOnline = !!up; }
+  };
 
   /* ============================================================
    * 五、P01 登录与注册
@@ -723,6 +736,7 @@
 
   function afterLogin(me) {
     S.me = me;
+    if (window.TCJ_WS) window.TCJ_WS.sync(true);
     var back = S.pending;               // 被拦截的页面优先（S01 异常验收）
     S.pending = null;
     return refreshBadges().then(function () {
@@ -1148,6 +1162,7 @@
       var g = d.card;
       var s = d.seller || {};
       var own = g.mine;
+      if (!own) pushHistory(g);
 
       /* 状态横幅：每种状态都要说清「现在能不能买、该干什么」 */
       var banner = "";
@@ -1460,12 +1475,35 @@
       "</button>" +
       '<div class="pub-ht"><h1>' + esc(title) + "</h1>" +
         "<p>" + esc(sub) + "</p></div>" +
-      (narrow ? "" : '<span class="ph-note">填一半也不会丢</span>') +
+      (narrow ? "" : '<span class="ph-note">填一半也不会丢' +
+        (ui.editId ? "" : ' · <button class="tb-btn" data-act="clear-draft" style="padding:0 4px">清空草稿</button>') +
+        "</span>") +
     "</div>";
   }
 
   /* 发布页草稿：切分类、换标签、切模式都会整页重绘，
-     输入必须先落到 ui.pubDraft，否则「填了一半换个标签」就白填了。 */
+     输入必须先落到 ui.pubDraft，否则「填了一半换个标签」就白填了。
+     2026-12-28：同时写 localStorage（草稿箱），关掉页面再回来也能接着填；
+     图片不上传草稿，只存文字字段。 */
+  var PUB_DRAFT_KEY = "tcj_pub_draft_v1";
+
+  function loadPubDraft() {
+    try { return JSON.parse(localStorage.getItem(PUB_DRAFT_KEY) || "null"); } catch (e) { return null; }
+  }
+
+  function savePubDraft() {
+    if (!ui.pubDraft || ui.editId) return;
+    try {
+      localStorage.setItem(PUB_DRAFT_KEY, JSON.stringify({
+        mode: ui.pubMode, draft: ui.pubDraft, savedAt: Date.now()
+      }));
+    } catch (e) { /* 隐私模式或配额满：草稿箱降级为仅内存草稿，不影响发布 */ }
+  }
+
+  function clearPubDraft() {
+    try { localStorage.removeItem(PUB_DRAFT_KEY); } catch (e) {}
+  }
+
   function ensureDraft(edit) {
     if (ui.pubDraft) return ui.pubDraft;
     var d = { title: "", price: "", pmin: "", pmax: "", desc: "", fields: {} };
@@ -1475,6 +1513,12 @@
       d.desc = edit.description || "";
       (edit.spec || []).forEach(function (sp) { d.fields[sp.key] = sp.value; });
     } else {
+      var saved = loadPubDraft();
+      if (saved && saved.mode === ui.pubMode && saved.draft) {
+        d = saved.draft;
+        if (!d.fields) d.fields = {};
+        if (d.title || d.desc || d.price || d.pmin || d.pmax) toast("已恢复上次未发布的草稿");
+      }
       ui.pubImages = [null, null, null];   // 新发布：图和字一起从空白开始
     }
     ui.pubDraft = d;
@@ -1882,6 +1926,7 @@
             : "发布成功：" + d.card.title + "，已进入首页商品流"));
         ui.pubImages = [null, null, null];
         ui.pubDraft = null;                  // 发布完成，下一件从空白开始
+        clearPubDraft();
         S.cateCounts = null;                 // 分类页的「在卖几件」得重算
         ui.from = "#/home";
         replaceHash("#/goods/" + d.card.id);
@@ -1903,6 +1948,7 @@
       }).then(function (w) {
         toast("求购已发布到求购广场：" + w.title);
         ui.pubDraft = null;
+        clearPubDraft();
         replaceHash("#/wants");
       }).catch(function (e) {
         if (e.status === 400 && e.data && e.data.title) mark(titleBox, e.data.title);
@@ -2228,32 +2274,38 @@
     }
   }
 
+  /** 增量拉取当前会话消息：WS 推送与 5 秒轮询共用，只有新消息才动 DOM */
+  function syncChatMessages() {
+    if (!ui.chatId || document.hidden) return;
+    if (location.hash.indexOf("#/chat") !== 0) return;
+    api.conversations.messages(ui.chatId).then(function (page) {
+      if (location.hash.indexOf("#/chat") !== 0 || !ui.chatId) return;
+      var prev = chatCache.page;
+      var prevLast = prev && prev.messages && prev.messages.length
+        ? prev.messages[prev.messages.length - 1].id : null;
+      var nowLast = page.messages && page.messages.length
+        ? page.messages[page.messages.length - 1].id : null;
+      chatCache.page = page;
+      if (prevLast === nowLast) return;   // 没有新消息就不动 DOM（不打断正在输入/翻记录）
+
+      var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0] || {};
+      var box = document.getElementById("chat-body");
+      if (!box) return;
+      var stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+      box.innerHTML = chatBodyHtml(page.messages, page.head, sel);
+      if (stick) box.scrollTop = box.scrollHeight;
+      refreshBadges();
+    }).catch(function () {
+      // 刷新失败静默：网络抖一下就弹 toast 会很吵，下一拍再试
+    });
+  }
+
   function startChatPoll() {
     stopChatPoll();
     ui.chatTimer = setInterval(function () {
       if (!ui.chatId || document.hidden) return;
       if (location.hash.indexOf("#/chat") !== 0) { stopChatPoll(); return; }
-
-      api.conversations.messages(ui.chatId).then(function (page) {
-        if (location.hash.indexOf("#/chat") !== 0 || !ui.chatId) return;
-        var prev = chatCache.page;
-        var prevLast = prev && prev.messages && prev.messages.length
-          ? prev.messages[prev.messages.length - 1].id : null;
-        var nowLast = page.messages && page.messages.length
-          ? page.messages[page.messages.length - 1].id : null;
-        chatCache.page = page;
-        if (prevLast === nowLast) return;   // 没有新消息就不动 DOM（不打断正在输入/翻记录）
-
-        var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0] || {};
-        var box = document.getElementById("chat-body");
-        if (!box) return;
-        var stick = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
-        box.innerHTML = chatBodyHtml(page.messages, page.head, sel);
-        if (stick) box.scrollTop = box.scrollHeight;
-        refreshBadges();
-      }).catch(function () {
-        // 轮询失败静默：网络抖一下就弹 toast 会很吵，下一拍再试
-      });
+      syncChatMessages();
     }, 5000);
   }
 
@@ -2410,9 +2462,10 @@
         '<div class="mi" data-act="verify"><span class="ic">🏫</span>学生认证<span class="sub">' +
         esc(u.verifyLabel) + (u.joined ? " · " + esc(u.joined) + " 加入" : "") + "</span></div>" +
         (S.me.id ? '<div class="mi" data-nav="#/seller/' + esc(S.me.id) + '">我的主页（别人看到的我）<span class="sub">›</span></div>' : "") +
+        '<div class="mi" data-nav="#/history"><span class="ic">🕘</span>浏览历史<span class="sub">看过的商品</span></div>' +
         '<div class="mi" data-nav="#/settings"><span class="ic">⚙️</span>设置<span class="sub">账号 · 通知 · 隐私</span></div>' +
         (u.role === "admin"
-          ? '<div class="mi" data-nav="#/admin"><span class="ic">🛡️</span>管理端<span class="sub">待办台 · 举报处置 · 用户管理</span></div>'
+          ? '<div class="mi" data-nav="#/admin"><span class="ic">🛡️</span>管理端<span class="sub">待办台 · 举报处置 · 用户管理 · 审计日志</span></div>'
           : "") +
         '<div class="mi" data-act="logout"><span class="ic">🚪</span>退出登录<span class="sub">›</span></div>' +
         "</div>";
@@ -2687,7 +2740,9 @@
           ? esc(o.meetPlace || "—") + " · " + (o.escrowed ? "资金已托管（模拟）" : "未托管") +
             " · 对方手机 " + esc(o.contactPhone || "—")
           : o.status === "pendingReceive" ? esc(o.pendingHint || o.meetPlace || "—")
-          : o.status === "canceled" ? esc(o.cancelReason || "已取消") +
+          : o.status === "canceled" ? (o.canceledBy === "buyer" ? "买家取消 · "
+              : (o.canceledBy === "seller" ? "卖家取消 · "
+                : (o.canceledBy === "system" ? "系统取消 · " : ""))) + esc(o.cancelReason || "已取消") +
             (o.refunded ? " · 已模拟退款" : (o.paidAt ? "" : " · 未支付，无需退款"))
           : o.status === "pendingPay" ? esc(o.meetPlace || "—") + " · 未支付会自动取消并释放商品"
           : o.status === "done" && o.settledAt ? esc(o.meetPlace || "—") + " · 已模拟放款"
@@ -2880,6 +2935,13 @@
       }) +
       "</div></div>";
 
+    var security =
+      '<div class="set-group"><div class="set-gt">账号安全</div><div class="set-card">' +
+      '<button class="set-row as-btn" data-act="change-password"><span class="sr-ic">🔑</span>' +
+      '<div class="sr-main"><b>修改密码</b><span>验证当前密码后设置新密码，修改后当前登录保持有效</span></div>' +
+      '<span class="sr-arrow">›</span></button>' +
+      "</div></div>";
+
     var notify =
       '<div class="set-group"><div class="set-gt">通知</div>' +
       (allOff
@@ -2932,7 +2994,7 @@
 
     shell(
       '<div class="set-hero"><h1>设置</h1><p>账号资料、通知与隐私偏好</p></div>' +
-      account + notify + privacy + about + danger,
+      account + security + notify + privacy + about + danger,
       { title: "设置", back: "#/me", search: false });
   }
 
@@ -3198,6 +3260,7 @@
       api.me.deleteAccount().then(function () {
         mask.remove();
         S.me = null; S.meView = null; S.badges = { m: 0, n: 0 }; settingsView = null;
+        if (window.TCJ_WS) window.TCJ_WS.sync(false);
         toast("账号已注销");
         location.hash = "#/login";
         route();
@@ -3233,7 +3296,11 @@
         var refundNote = o.refunded
           ? "已模拟退款 " + money(o.amountText) + " 原路退回买家（模拟退款）"
           : (o.paidAt ? "模拟退款处理中（BR15）" : "订单未支付，未产生资金变动");
-        flow = '<div class="banner neutral"><span>·</span><span><b>已取消</b> ' + esc(o.cancelReason || "") +
+        var byNote = o.canceledBy === "buyer" ? "由买家取消"
+          : (o.canceledBy === "seller" ? "由卖家取消"
+            : (o.canceledBy === "system" ? "系统超时取消" : ""));
+        flow = '<div class="banner neutral"><span>·</span><span><b>已取消</b>' +
+          (byNote ? "（" + esc(byNote) + "）" : "") + " " + esc(o.cancelReason || "") +
           " · " + refundNote + "</span></div>";
       } else {
         flow = '<div class="subbar" style="margin-bottom:12px">' + steps.map(function (s, i) {
@@ -3253,6 +3320,7 @@
         meetRule = '<div class="meta">自动取消：超过约定面交时间 24 小时双方均未确认，将自动取消并模拟退款（BR10）</div>';
       } else if (o.status === "pendingReceive") {
         meetRule = '<div class="meta">待收货：' + esc(o.pendingHint || "已有一方确认，等待另一方确认") +
+          (o.receiveDueAt ? "（最晚 " + esc(o.receiveDueAt) + " 自动完成并模拟放款）" : "") +
           "（此阶段不触发未确认自动取消）</div>";
       }
       var contact = '<div class="card" style="padding:12px 14px;margin-bottom:12px">' +
@@ -3272,11 +3340,13 @@
       var myOk = o.role === "buyer" ? o.buyerOk : o.sellerOk;
       var peerOk = o.role === "buyer" ? o.sellerOk : o.buyerOk;
       var canRemind = o.status === "pendingReceive" && myOk && !peerOk;
+      var canUrge = o.status === "pendingPay" && o.role === "seller";
       var ops = (o.actionPrimary ? '<button class="btn fill" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionPrimary) + '">' + esc(o.actionPrimary) + "</button>" : "") +
         (o.actionSecondary ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="' +
           esc(o.actionSecondary) + '">' + esc(o.actionSecondary) + "</button>" : "") +
         (canRemind ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="提醒对方">提醒对方</button>' : "") +
+        (canUrge ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="提醒买家付款">提醒买家付款</button>' : "") +
         (canCancel ? '<button class="btn ghost" data-order-act="' + esc(o.id) + '" data-what="取消订单">取消订单</button>' : "") +
         '<button class="tb-btn" data-report="order" data-rid="' + esc(o.id) + '">举报</button>';
 
@@ -3328,6 +3398,12 @@
         statusTag(o.status, o.statusLabel, "order") + "</div>" +
         '<div class="d-title" data-nav="#/goods/' + esc(o.goodsId) + '" style="cursor:pointer">' + esc(o.goodsTitle) + "</div>" +
         '<div class="meta">订单号 ' + esc(o.id) + " · " + esc(o.createdAt) + "</div>" +
+        '<div class="ord-role-row">' +
+          '<span class="ord-role-badge ' + (o.role === "buyer" ? "buyer" : "seller") + '">' +
+            (o.role === "buyer" ? "你是买家" : "你是卖家") + "</span>" +
+          '<span class="ord-ok-chip' + (o.buyerOk ? " on" : "") + '">买家' + (o.buyerOk ? "已确认" : "未确认") + "</span>" +
+          '<span class="ord-ok-chip' + (o.sellerOk ? " on" : "") + '">卖家' + (o.sellerOk ? "已确认" : "未确认") + "</span>" +
+        "</div>" +
         '<div class="hint" style="margin-top:8px">金额为模拟资金（BR14）：不产生真实扣款，双方确认后才视为完成。</div></div>' +
         flow + contact + banner +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + ops + "</div>" +
@@ -3567,7 +3643,12 @@
     if (w.open && !w.mine) {
       cta = '<button class="btn fill wc-cta" data-want-chat="' + esc(w.id) + '">我有货，聊聊</button>';
     } else if (w.mine) {
-      cta = '<span class="wc-own">这条是你自己贴的</span>';
+      cta = '<span class="wc-own">这条是你自己贴的</span>' +
+        (w.open
+          ? '<span class="wc-own-acts" style="display:flex;gap:6px;justify-content:flex-end;margin-top:6px">' +
+              '<button class="btn ghost sm" data-want-edit="' + esc(w.id) + '">编辑</button>' +
+              '<button class="btn ghost sm" data-want-close="' + esc(w.id) + '">关闭</button></span>'
+          : "");
     } else {
       cta = '<span class="wc-own">已经收下了，不再等货</span>';
     }
@@ -3598,14 +3679,16 @@
    *   - P20 待办为零 ≠ 加载失败；P21 已被他人处置 ≠ 提交失败；P22 检索无匹配 ≠ 用户库为空。
    * ============================================================ */
   var admState = {
-    userQ: "", userFilter: "all", users: [], usersSel: null, userDetail: null, detail: null
+    userQ: "", userFilter: "all", users: [], usersSel: null, userDetail: null, detail: null,
+    auditActor: "", auditPath: "", auditPage: 1, auditTotal: 0, auditRows: []
   };
   var ADM_REJECT_REASONS = ["商品信息与实际不符", "涉及违禁或违规内容", "价格异常，疑似诈骗", "图片或描述不符合规范"];
 
   function admShell(inner, active, title) {
     var navs = [["todos", "待办台", 'data-nav="#/admin"'],
       ["reports", "举报处置", 'data-nav="#/admin"'],
-      ["users", "用户管理", 'data-nav="#/admin/users"']];
+      ["users", "用户管理", 'data-nav="#/admin/users"'],
+      ["audits", "审计日志", 'data-nav="#/admin/audits"']];
     var tabsHtml = navs.map(function (n) {
       return '<button class="adm-tab' + (active === n[0] ? " on" : "") + '" ' + n[2] + ">" + n[1] + "</button>";
     }).join("");
@@ -4108,6 +4191,294 @@
     });
   }
 
+  /* ============================================================
+   * P23 操作审计日志（2026-12-28 补前端页面）
+   *   - 只读：管理员按操作人 / 路径检索 + 分页；
+   *   - 记录来自 AuditInterceptor，所有写请求自动落库，不记请求体；
+   *   - 普通用户 / 未登录：服务端 403 / 401，页面走 admError 统一画法。
+   * ============================================================ */
+  function viewAdminAudits() {
+    if (!S.me) { nav("#/admin/audits"); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    var token = ++renderToken;
+    admShell(blockLoading("正在加载审计日志…"), "audits", "审计日志");
+    loadAdminAudits(token);
+  }
+
+  function loadAdminAudits(token) {
+    api.admin.audits({
+      actor: admState.auditActor || null,
+      path: admState.auditPath || null,
+      page: admState.auditPage || 1,
+      size: 20
+    }).then(function (page) {
+      if (token !== renderToken) return;
+      admState.auditRows = (page && page.rows) || [];
+      admState.auditTotal = (page && page.total) || 0;
+      admState.auditPage = (page && page.page) || 1;
+      admShell(admAuditsHtml(), "audits", "审计日志");
+    }).catch(function (e) {
+      if (token !== renderToken) return;
+      if (e && e.status === 403) { admDeniedShell(e); return; }
+      admShell(admError(e), "audits", "审计日志");
+    });
+  }
+
+  function admAuditsHtml() {
+    var rows = admState.auditRows || [];
+    var size = 20;
+    var total = admState.auditTotal || 0;
+    var pages = Math.max(1, Math.ceil(total / size));
+    var page = admState.auditPage || 1;
+    var filtered = !!(admState.auditActor || admState.auditPath);
+
+    var bar = '<div class="adm-toolbar">' +
+      '<div class="adm-search adm-audit-search">' +
+        '<input id="adm-audit-actor" placeholder="按操作人 ID / 昵称过滤" value="' + esc(admState.auditActor || "") + '">' +
+        '<input id="adm-audit-path" placeholder="按路径过滤，如 /api/orders" value="' + esc(admState.auditPath || "") + '">' +
+        '<button class="btn fill sm" data-adm-audit-search>查询</button>' +
+      '</div>' +
+      '<div class="adm-filters"><span class="chip on">共 ' + total + ' 条</span>' +
+        (filtered ? '<button class="chip" data-adm-audit-clear>清空条件</button>' : "") +
+      '</div></div>';
+
+    var table;
+    if (!rows.length) {
+      table = filtered
+        ? '<div class="adm-empty"><b>没有匹配的审计记录</b><span>换个关键词，或清空筛选条件再看看</span></div>'
+        : '<div class="adm-empty"><b>暂无审计记录</b><span>所有写请求（发布、下单、支付、审核、封禁等）会自动记录在这里</span></div>';
+    } else {
+      table = '<div class="adm-audit-table">' +
+        '<div class="adm-audit-row adm-audit-th"><span>时间</span><span>操作人</span><span>请求</span>' +
+          '<span>状态</span><span>耗时</span><span>IP</span></div>' +
+        rows.map(function (r) {
+          var when = String(r.created_at || "").replace("T", " ").slice(0, 19);
+          var who = r.actor_name ? (r.actor_name + "（" + r.actor_id + "）") : (r.actor_id || "—");
+          var bad = Number(r.status) >= 400;
+          return '<div class="adm-audit-row">' +
+            '<span class="aa-time">' + esc(when) + '</span>' +
+            '<span class="aa-who">' + esc(who) + '</span>' +
+            '<span class="aa-req"><b>' + esc(r.method) + '</b> ' + esc(r.path) +
+              (r.detail ? ' <em class="adm-flag">' + esc(r.detail) + '</em>' : '') + '</span>' +
+            '<span class="aa-status' + (bad ? ' bad' : '') + '">' + esc(r.status) + '</span>' +
+            '<span class="aa-cost">' + esc(r.cost_ms) + ' ms</span>' +
+            '<span class="aa-ip">' + esc(r.ip || "—") + '</span>' +
+          '</div>';
+        }).join("") + '</div>';
+    }
+
+    var pager = '';
+    if (total > size) {
+      pager = '<div class="adm-pager">' +
+        '<button class="btn ghost sm" data-adm-audit-page="' + (page - 1) + '"' + (page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+        '<span>第 ' + page + ' / ' + pages + ' 页</span>' +
+        '<button class="btn ghost sm" data-adm-audit-page="' + (page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>下一页</button>' +
+        '</div>';
+    }
+    return bar + table + pager;
+  }
+
+  /* ============================================================
+   * 修改密码（P18 账号安全）
+   * ============================================================ */
+  function showChangePassword() {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>修改密码</h3>' +
+      '<div class="m-sub">先输入当前密码，再设置 6—20 位的新密码。修改后当前登录保持有效。</div>' +
+      '<div class="field" data-f="old"><label for="pw-old">当前密码</label>' +
+      '<input id="pw-old" type="password" autocomplete="current-password" placeholder="输入当前密码">' +
+      '<div class="emsg"></div></div>' +
+      '<div class="field" data-f="new"><label for="pw-new">新密码</label>' +
+      '<input id="pw-new" type="password" autocomplete="new-password" placeholder="6—20 位">' +
+      '<div class="emsg"></div></div>' +
+      '<div class="field" data-f="again"><label for="pw-again">确认新密码</label>' +
+      '<input id="pw-again" type="password" autocomplete="new-password" placeholder="再输入一次新密码">' +
+      '<div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-pw-submit>确认修改</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-pw-submit]");
+      if (!btn) return;
+      var oldV = mask.querySelector("#pw-old").value || "";
+      var newV = mask.querySelector("#pw-new").value || "";
+      var againV = mask.querySelector("#pw-again").value || "";
+      var msg = mask.querySelector(".form-msg");
+      function err(field, text) {
+        var f = mask.querySelector('[data-f="' + field + '"]');
+        f.classList.add("err");
+        f.querySelector(".emsg").textContent = text;
+      }
+      mask.querySelectorAll(".field").forEach(function (f) {
+        f.classList.remove("err");
+        var e = f.querySelector(".emsg"); if (e) e.textContent = "";
+      });
+      msg.textContent = "";
+      if (!oldV) { err("old", "请填写当前密码"); return; }
+      if (newV.length < 6 || newV.length > 20) { err("new", "新密码 6—20 位"); return; }
+      if (newV !== againV) { err("again", "两次输入的新密码不一致"); return; }
+      if (newV === oldV) { err("new", "新密码不能和当前密码一样"); return; }
+      btn.disabled = true;
+      btn.textContent = "提交中…";
+      api.auth.changePassword(oldV, newV).then(function () {
+        mask.remove();
+        toast("密码已修改，下次登录请使用新密码");
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "确认修改";
+        if (e.status === 400 && /当前密码/.test(e.message || "")) { err("old", e.message); return; }
+        msg.textContent = e.message || "修改失败，请稍后重试";
+        if (e.isAuth) fail(e, "修改失败");
+      });
+    });
+  }
+
+  /* ============================================================
+   * 求购关闭 / 编辑（自己的进行中求购）
+   * ============================================================ */
+  function showWantEdit(id) {
+    var w = (ui.wantCache || []).filter(function (x) { return x.id === id; })[0];
+    if (!w) { toast("这条求购已不存在，请刷新"); return; }
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>编辑求购</h3>' +
+      '<div class="m-sub">只改文字和期望价位；求购仍不做自动匹配（Q05）。</div>' +
+      '<div class="field" data-f="wt"><label for="we-title">求购标题</label>' +
+      '<input id="we-title" maxlength="40" value="' + esc(w.title || "") + '">' +
+      '<div class="emsg"></div></div>' +
+      '<div class="field" data-f="wp"><label>期望价位（可只填一边）</label>' +
+      '<div class="pub-range">' +
+      '<input id="we-min" type="number" min="0" step="1" value="' + (w.rangeMin == null ? "" : esc(w.rangeMin)) + '" placeholder="最低">' +
+      '<span class="dash">—</span>' +
+      '<input id="we-max" type="number" min="0" step="1" value="' + (w.rangeMax == null ? "" : esc(w.rangeMax)) + '" placeholder="最高">' +
+      '</div><div class="emsg"></div></div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-we-submit>保存修改</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-we-submit]");
+      if (!btn) return;
+      var title = (mask.querySelector("#we-title").value || "").trim();
+      var minV = mask.querySelector("#we-min").value;
+      var maxV = mask.querySelector("#we-max").value;
+      var lo = minV === "" ? null : Number(minV);
+      var hi = maxV === "" ? null : Number(maxV);
+      var msg = mask.querySelector(".form-msg");
+      mask.querySelectorAll(".field").forEach(function (f) {
+        f.classList.remove("err");
+        var e = f.querySelector(".emsg"); if (e) e.textContent = "";
+      });
+      msg.textContent = "";
+      function err(field, text) {
+        var f = mask.querySelector('[data-f="' + field + '"]');
+        f.classList.add("err");
+        f.querySelector(".emsg").textContent = text;
+      }
+      if (title.length < 4 || title.length > 40) { err("wt", "标题 4—40 个字"); return; }
+      if (lo !== null && hi !== null && lo > hi) { err("wp", "最低价不能高于最高价"); return; }
+      if ((lo !== null && lo < 0) || (hi !== null && hi < 0)) { err("wp", "期望价不能是负数"); return; }
+      btn.disabled = true;
+      btn.textContent = "保存中…";
+      api.updateWant(id, { title: title, rangeMin: lo, rangeMax: hi }).then(function () {
+        mask.remove();
+        toast("求购已更新");
+        viewWants();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "保存修改";
+        msg.textContent = e.message || "保存失败，请稍后重试";
+      });
+    });
+  }
+
+  function closeWantConfirm(id) {
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>关闭这条求购？</h3>' +
+      '<div class="m-sub">关闭后它不再出现在「进行中」里，也不能再被编辑；历史记录仍可查看。</div>' +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-wc-ok>确认关闭</button>' +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">再想想</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-wc-ok]");
+      if (!btn) return;
+      btn.disabled = true;
+      btn.textContent = "关闭中…";
+      api.closeWant(id).then(function () {
+        mask.remove();
+        toast("求购已关闭");
+        viewWants();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = "确认关闭";
+        mask.querySelector(".form-msg").textContent = e.message || "关闭失败，请稍后重试";
+      });
+    });
+  }
+
+  /* ============================================================
+   * 浏览历史（2026-12-28 补）：只存当前浏览器 localStorage，最多 30 条
+   *   只记录看过的在售/他人商品；自己发布的商品不进历史。
+   * ============================================================ */
+  var HISTORY_KEY = "tcj_history_v1";
+
+  function readHistory() {
+    try {
+      var list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+
+  function pushHistory(g) {
+    if (!g || !g.id) return;
+    var list = readHistory().filter(function (x) { return x.id !== g.id; });
+    list.unshift({
+      id: g.id, title: g.title, priceText: g.priceText, cover: g.cover,
+      images: (g.images || []).slice(0, 1), catName: g.catName || "",
+      status: g.status, at: Date.now()
+    });
+    list = list.slice(0, 30);
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+
+  function clearHistory() {
+    try { localStorage.removeItem(HISTORY_KEY); } catch (e) {}
+  }
+
+  function viewHistory() {
+    if (!S.me) { nav("#/history"); return; }
+    var list = readHistory();
+    var opts = {
+      title: "浏览历史", noTab: true, search: false,
+      crumb: '<button class="cb-back" data-nav="#/me" aria-label="返回个人中心">' +
+        ICONS.back + ' 返回</button>' +
+        '<a class="cb-link" data-nav="#/me">个人中心</a>' +
+        '<span class="cb-sep">/</span><span class="cb-cur">浏览历史</span>'
+    };
+    if (!list.length) {
+      shell(blockEmpty("🕘", "还没有浏览记录", "看过的商品会留在这里，方便回头再找",
+        '<button class="btn fill sm" data-nav="#/home">去逛逛</button>'), opts);
+      return;
+    }
+    var bar = '<div class="ms-bar"><span class="ms-count">共 <b>' + list.length + '</b> 条浏览记录</span>' +
+      '<span class="ms-hint">只保存在当前浏览器</span>' +
+      '<button class="btn ghost sm" data-act="clear-history">清空历史</button></div>';
+    var grid = '<div class="fav-grid">' + list.map(function (g) {
+      var off = g.status && g.status !== "onSale";
+      return '<button class="fav-card' + (off ? " off" : "") + '" data-nav="#/goods/' + esc(g.id) + '">' +
+        '<span class="fc-art">' + imgbox(g.cover, "", g.images || []) + '</span>' +
+        '<span class="fc-b"><b class="fc-t">' + esc(g.title) + '</b>' +
+          '<i class="fc-m">' + esc(g.catName || "商品") + (off ? " · 已失效" : "") + '</i>' +
+          '<span class="fc-p price">' + money(g.priceText) + '</span>' +
+        '</span></button>';
+    }).join("") + '</div>';
+    shell(bar + grid, opts);
+  }
+
   function route() {
     stopChatPoll();   // 离开聊天页就停轮询；进入会话时 renderChat 会重新启动
     var h = location.hash || "#/home";
@@ -4132,6 +4503,8 @@
     else if (h === "#/admin") viewAdminTodos();
     else if (h.indexOf("#/admin/reports/") === 0) viewAdminReport(h.slice(16));
     else if (h === "#/admin/users") viewAdminUsers();
+    else if (h === "#/admin/audits") viewAdminAudits();
+    else if (h === "#/history") viewHistory();
     else if (h === "#/publish") viewPublish();
     else if (h.indexOf("#/edit/") === 0) { ui.editId = h.slice(7); ui.editData = null; viewPublish(); }
     else if (h === "#/messages") viewMessages();
@@ -4231,6 +4604,10 @@
 
     var wcEl = e.target.closest("[data-want-chat]");
     if (wcEl) { openWantChat(wcEl.getAttribute("data-want-chat")); return; }
+    var weEl = e.target.closest("[data-want-edit]");
+    if (weEl) { showWantEdit(weEl.getAttribute("data-want-edit")); return; }
+    var wclEl = e.target.closest("[data-want-close]");
+    if (wclEl) { closeWantConfirm(wclEl.getAttribute("data-want-close")); return; }
 
     var sortEl = e.target.closest("[data-sort]");
     if (sortEl) {
@@ -4396,6 +4773,24 @@
     if (abnEl) { admBanModal(admState.userDetail && admState.userDetail.user); return; }
     var aubEl = e.target.closest("[data-adm-unban]");
     if (aubEl) { admUnbanModal(admState.userDetail && admState.userDetail.user); return; }
+    if (e.target.closest("[data-adm-audit-search]")) {
+      admState.auditActor = (document.getElementById("adm-audit-actor").value || "").trim();
+      admState.auditPath = (document.getElementById("adm-audit-path").value || "").trim();
+      admState.auditPage = 1;
+      viewAdminAudits();
+      return;
+    }
+    if (e.target.closest("[data-adm-audit-clear]")) {
+      admState.auditActor = ""; admState.auditPath = ""; admState.auditPage = 1;
+      viewAdminAudits();
+      return;
+    }
+    var apEl = e.target.closest("[data-adm-audit-page]");
+    if (apEl) {
+      var np = parseInt(apEl.getAttribute("data-adm-audit-page"), 10);
+      if (np && np !== admState.auditPage) { admState.auditPage = np; viewAdminAudits(); }
+      return;
+    }
 
     var actEl = e.target.closest("[data-act]");
     if (actEl) { act(actEl.getAttribute("data-act"), actEl); return; }
@@ -4476,6 +4871,7 @@
     else if (t.getAttribute && t.getAttribute("data-k")) d.fields[t.getAttribute("data-k")] = t.value;
     else return;
     paintPreview();
+    savePubDraft();
   });
 
   /* 图片选择：发布页槽位 与 个人中心补图 共用一个隐藏 input */
@@ -4586,6 +4982,19 @@
           notifyMessage: true, notifyOrder: true, notifySystem: true, phoneVisibility: "deal"
         }, "已恢复默认设置");
         break;
+      case "change-password": showChangePassword(); break;
+      case "clear-draft":
+        clearPubDraft();
+        ui.pubDraft = null;
+        ui.pubImages = [null, null, null];
+        toast("草稿已清空");
+        viewPublish();
+        break;
+      case "clear-history":
+        clearHistory();
+        toast("浏览历史已清空");
+        viewHistory();
+        break;
       case "do-verify": doVerify(); break;
       case "pub-submit": submitPublish(); break;
       case "open-bargain": openBargain(); break;
@@ -4677,11 +5086,10 @@
       api.orders.detail(id).then(function (o) { openPay(null, o); })
         .catch(function (e) { fail(e); });
     } else if (what === "确认收货" || what === "确认已交付") {
-      api.orders.confirm(id).then(function (o) {
-        toast(o.status === "done" ? "双方都已确认，订单完成" : "已确认，等待对方确认（" + (o.pendingHint || "") + "）");
-        refreshBadges();
-        route();
-      }).catch(function (e) { fail(e, "确认失败"); });
+      confirmOrderModal(id, what);
+    } else if (what === "提醒买家付款") {
+      api.orders.remind(id).then(function () { toast("已提醒买家付款"); })
+        .catch(function (e) { fail(e, "提醒失败"); });
     } else if (what === "取消订单") {
       api.orders.cancel(id).then(function (o) {
         toast(o && o.refunded ? "订单已取消，模拟资金已原路退回（模拟退款）"
@@ -4701,6 +5109,40 @@
     } else {
       toast("该动作见对应底图，本版未实现");
     }
+  }
+
+  /* 确认收货 / 确认已交付 前的二次确认：把后果写清楚，避免误点 */
+  function confirmOrderModal(id, what) {
+    var isBuyer = what === "确认收货";
+    var mask = el('<div class="modal-mask"></div>');
+    mask.setAttribute("data-closable", "1");
+    mask.innerHTML = '<div class="modal"><h3>' +
+      (isBuyer ? "确认已经收到商品？" : "确认已经把商品交给买家？") + "</h3>" +
+      '<div class="m-sub">' + (isBuyer
+        ? "确认后表示你已验货并收货；等另一方也确认，订单会自动完成，模拟资金将放款给卖家（BR15）。单方确认不会立刻完成。"
+        : "确认后表示你已按约定完成交付；等另一方确认收货，订单会自动完成，模拟资金将放款给你（BR15）。单方确认不会立刻完成。") +
+      "</div>" +
+      '<div class="form-msg" role="status" aria-live="polite"></div>' +
+      '<button class="btn fill" style="width:100%" data-confirm-ok>' +
+      (isBuyer ? "确认收货" : "确认已交付") + "</button>" +
+      '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">再想想</button></div></div>';
+    document.body.appendChild(mask);
+    mask.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("[data-confirm-ok]");
+      if (!btn) return;
+      btn.disabled = true;
+      btn.textContent = "确认中…";
+      api.orders.confirm(id).then(function (o) {
+        mask.remove();
+        toast(o.status === "done" ? "双方都已确认，订单完成" : "已确认，等待对方确认（" + (o.pendingHint || "") + "）");
+        refreshBadges();
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        btn.textContent = isBuyer ? "确认收货" : "确认已交付";
+        mask.querySelector(".form-msg").textContent = (e && e.message) || "确认失败，请稍后重试";
+      });
+    });
   }
 
   function toggleFav(goodsId) {
@@ -4749,6 +5191,7 @@
   }
 
   function doLogout() {
+    if (window.TCJ_WS) window.TCJ_WS.sync(false);
     api.auth.logout().then(function () {
       S.me = null; S.meView = null; S.badges = { m: 0, n: 0 };
       toast("已退出登录");
@@ -4792,6 +5235,7 @@
       .then(loadMeta)
       .then(refreshBadges)
       .then(function () {
+        if (window.TCJ_WS) window.TCJ_WS.sync(!!S.me);
         var target = location.hash || "#/home";
         if (needLogin(target) && !S.me) {
           S.pending = target;
