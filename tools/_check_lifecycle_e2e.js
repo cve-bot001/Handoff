@@ -5,7 +5,7 @@
  *
  * 前置：先复位数据库（tools/verify_all.py 的 reset_db），服务在 8081。
  * 用法：
- *   NODE_PATH=D:\.workbuddy\binaries\node\workspace/node_modules \
+ *   可用 BROWSER_CHANNEL=chrome 选择 Chrome，默认使用 Edge。
  *   node tools/_check_lifecycle_e2e.js http://127.0.0.1:8081
  * ============================================================ */
 const { chromium } = require("playwright-core");
@@ -13,7 +13,7 @@ const path = require("path");
 const fs = require("fs");
 
 const BASE = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
-const OUT = path.resolve(__dirname, "..", "artifacts/screenshots");
+const OUT = process.env.SCREENSHOT_DIR || path.resolve(__dirname, "..", "artifacts/screenshots");
 const results = [];
 let jsErrors = [];
 
@@ -37,7 +37,7 @@ async function login(page, phone) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
   async function fresh(w = 1440, h = 920) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
     const page = await ctx.newPage();
