@@ -1,5 +1,6 @@
 package edu.neusoft.tongchuangji.repository;
 
+import edu.neusoft.tongchuangji.dto.Requests.PhotoMarker;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -42,8 +43,10 @@ public class GoodsRepository {
     );
 
     private final JdbcTemplate jdbc;
+    private final IdSequence ids;
 
-    public GoodsRepository(JdbcTemplate jdbc) {
+    public GoodsRepository(JdbcTemplate jdbc, IdSequence ids) {
+        this.ids = ids;
         this.jdbc = jdbc;
     }
 
@@ -67,6 +70,31 @@ public class GoodsRepository {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
+    public Optional<GoodsRow> lockById(String id) {
+        List<GoodsRow> rows = jdbc.query("SELECT " + COLS + " FROM goods WHERE id = ? FOR UPDATE", MAPPER, id);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    /** 先锁商品再检查会话，防止重复点击时创建多条同一商品的聊天。 */
+    public Optional<String> lockSellerId(String id) {
+        return jdbc.queryForList("SELECT seller_id FROM goods WHERE id=? AND status NOT IN ('pendingReview','deleted') FOR UPDATE", String.class, id)
+                .stream().findFirst();
+    }
+
+    public List<PhotoMarker> markers(String id) {
+        return jdbc.query("SELECT image_url,x,y,note FROM goods_marker WHERE goods_id=? ORDER BY position_no",
+                (rs, i) -> new PhotoMarker(rs.getString(1), rs.getInt(2), rs.getInt(3), rs.getString(4)), id);
+    }
+
+    public void replaceMarkers(String id, List<PhotoMarker> markers) {
+        jdbc.update("DELETE FROM goods_marker WHERE goods_id=?", id);
+        int position = 0;
+        for (PhotoMarker marker : markers) {
+            jdbc.update("INSERT INTO goods_marker(goods_id,image_url,position_no,x,y,note) VALUES(?,?,?,?,?,?)",
+                    id, marker.imageUrl(), ++position, marker.x(), marker.y(), marker.note().strip());
+        }
+    }
+
     public List<SpecRow> findSpecs(String goodsId) {
         return jdbc.query("SELECT field_key,field_label,field_value,sort FROM goods_spec "
                         + "WHERE goods_id = ? ORDER BY sort",
@@ -86,7 +114,8 @@ public class GoodsRepository {
      * 但卖家自己的「我的发布」可以显式传 offShelf 去查。
      */
     public Page search(String catId, String tag, String keyword, List<String> statuses,
-                       String sellerId, String sort, int page, int size) {
+                       String sellerId, String sort, int page, int size,
+                       BigDecimal minPrice, BigDecimal maxPrice, String excludedSeller) {
         StringBuilder where = new StringBuilder(" WHERE 1=1");
         List<Object> args = new ArrayList<>();
 
@@ -116,6 +145,18 @@ public class GoodsRepository {
             where.append(" AND seller_id = ?");
             args.add(sellerId);
         }
+        if (minPrice != null) {
+            where.append(" AND price >= ?");
+            args.add(minPrice);
+        }
+        if (maxPrice != null) {
+            where.append(" AND price <= ?");
+            args.add(maxPrice);
+        }
+        if (excludedSeller != null) {
+            where.append(" AND seller_id <> ?");
+            args.add(excludedSeller);
+        }
 
         Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM goods" + where, Integer.class, args.toArray());
         int safePage = Math.max(1, page);
@@ -124,10 +165,10 @@ public class GoodsRepository {
 
         List<Object> pageArgs = new ArrayList<>(args);
         pageArgs.add(safeSize);
-        pageArgs.add((safePage - 1) * safeSize);
+        pageArgs.add((long) (safePage - 1) * safeSize);
 
         List<GoodsRow> items = jdbc.query(
-                "SELECT " + COLS + " FROM goods" + where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
+                "SELECT " + COLS + " FROM goods" + where + " ORDER BY " + order + ",id DESC LIMIT ? OFFSET ?",
                 MAPPER, pageArgs.toArray());
 
         return new Page(items, total == null ? 0 : total, safePage, safeSize);
@@ -141,9 +182,7 @@ public class GoodsRepository {
     }
 
     public String nextId() {
-        Integer max = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)),0)+1 FROM goods", Integer.class);
-        return String.format("G%02d", max == null ? 1 : max);
+        return ids.next("G");
     }
 
     public void insert(GoodsRow g) {
@@ -164,7 +203,7 @@ public class GoodsRepository {
 
     /** 进入/回到待审核：清掉补图倒计时与下架时间，审核不通过再落到已下架 */
     public int moveToPendingReview(String id, String note) {
-        return jdbc.update("UPDATE goods SET status='pendingReview', audit_note=?, photo_left=NULL, "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='pendingReview', audit_note=?, photo_left=NULL, "
                 + "off_shelf_at=NULL WHERE id=?", note, id);
     }
 
@@ -173,12 +212,12 @@ public class GoodsRepository {
         // 空串/空数组写 NULL，别在库里留 "[]"——「没传图」和「传了图」是两种状态
         String json = (imagesJson == null || imagesJson.isBlank()
                 || "[]".equals(imagesJson.trim())) ? null : imagesJson;
-        jdbc.update("UPDATE goods SET images=? WHERE id=?", json, id);
+        jdbc.update("UPDATE goods SET revision=revision+1, images=? WHERE id=?", json, id);
     }
 
     /** 编辑商品的基本信息（分类不动：分类决定专属字段） */
     public void updateBasic(String id, String title, String tag, BigDecimal price, String description) {
-        jdbc.update("UPDATE goods SET title=?, tag=?, price=?, description=? WHERE id=?",
+        jdbc.update("UPDATE goods SET revision=revision+1, title=?, tag=?, price=?, description=? WHERE id=?",
                 title, tag, price, description, id);
     }
 
@@ -189,12 +228,12 @@ public class GoodsRepository {
 
     /** 图被删光：回到「待补图」并重新给 72 小时（BR07），不然删了图还能挂着卖 */
     public void toNeedPhoto(String id) {
-        jdbc.update("UPDATE goods SET status='needPhoto', photo_left=72, off_shelf_at=NULL WHERE id=?", id);
+        jdbc.update("UPDATE goods SET revision=revision+1, status='needPhoto', photo_left=72, off_shelf_at=NULL WHERE id=?", id);
     }
 
     /** 补到图：回「在售」，清掉补图倒计时 */
     public void toOnSale(String id) {
-        jdbc.update("UPDATE goods SET status='onSale', photo_left=NULL, off_shelf_at=NULL WHERE id=?", id);
+        jdbc.update("UPDATE goods SET revision=revision+1, status='onSale', photo_left=NULL, off_shelf_at=NULL WHERE id=?", id);
     }
 
     public void insertSpec(String goodsId, String key, String label, String value, int sort) {
@@ -208,7 +247,7 @@ public class GoodsRepository {
      * 带 status='reserved' 前置条件：如果卖家刚下架、或商品已被别的流程改过，就不要覆盖。
      */
     public int releaseReserved(String id) {
-        return jdbc.update("UPDATE goods SET status='onSale', off_shelf_at=NULL "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='onSale', off_shelf_at=NULL "
                 + "WHERE id=? AND status='reserved'", id);
     }
 
@@ -217,22 +256,22 @@ public class GoodsRepository {
      * UPDATE 自带 status='onSale' 前置条件，InnoDB 行锁保证并发下单只有一个成功（Q06 / S25）。
      */
     public int reserveIfOnSale(String id) {
-        return jdbc.update("UPDATE goods SET status='reserved' WHERE id=? AND status='onSale'", id);
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='reserved' WHERE id=? AND status='onSale'", id);
     }
 
     /** 订单双方确认完成 → 商品置「已售出」（BR06：已售出不可回退到在售） */
     public int markSoldOutIfReserved(String id) {
-        return jdbc.update("UPDATE goods SET status='soldOut' WHERE id=? AND status='reserved'", id);
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='soldOut' WHERE id=? AND status='reserved'", id);
     }
 
     public int updateStatus(String id, String status) {
         if ("offShelf".equals(status)) {
-            return jdbc.update("UPDATE goods SET status=?, off_shelf_at=NOW() WHERE id=?", status, id);
+            return jdbc.update("UPDATE goods SET revision=revision+1, status=?, off_shelf_at=NOW() WHERE id=?", status, id);
         }
         if ("onSale".equals(status)) {
-            return jdbc.update("UPDATE goods SET status=?, off_shelf_at=NULL WHERE id=?", status, id);
+            return jdbc.update("UPDATE goods SET revision=revision+1, status=?, off_shelf_at=NULL WHERE id=?", status, id);
         }
-        return jdbc.update("UPDATE goods SET status=? WHERE id=?", status, id);
+        return jdbc.update("UPDATE goods SET revision=revision+1, status=? WHERE id=?", status, id);
     }
 
     public void incViews(String id) {

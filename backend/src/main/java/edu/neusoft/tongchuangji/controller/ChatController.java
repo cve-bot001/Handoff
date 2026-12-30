@@ -53,13 +53,17 @@ public class ChatController {
         return ApiResponse.ok(chat.bargain(SessionUtil.currentUserId(session), id, req));
     }
 
-    /** 从商品详情点「聊一聊」：已有会话就复用，没有就新建，返回会话编号 */
+    @PostMapping("/{id}/bargain/{messageId}/accept")
+    public ApiResponse<Void> accept(@PathVariable String id, @PathVariable long messageId, HttpSession session) {
+        chat.accept(SessionUtil.currentUserId(session), id, messageId);
+        return ApiResponse.ok();
+    }
+
+    /** 从商品或求购开聊，复用双方围绕同一条记录的会话。 */
     @PostMapping("/open")
     public ApiResponse<Map<String, String>> open(@RequestBody Requests.OpenChat req, HttpSession session) {
         String me = SessionUtil.currentUserId(session);
-        String convId = (req.goodsId() == null || req.goodsId().isBlank())
-                ? chat.openWith(me, req)
-                : chat.openByGoods(me, req.goodsId());
+        String convId = chat.openWith(me, req);
         return ApiResponse.ok(Map.of("convId", convId));
     }
 }

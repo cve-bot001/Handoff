@@ -95,13 +95,15 @@
     meetPlaces: function () { return request("GET", "/api/meta/meet-places"); },
 
     /* ---------- 商品 ---------- */
+    market: function (params) { return request("GET", "/api/market" + query(params)); },
+
     goods: {
       /** 商品流：分类 / 标签 / 关键词 / 状态 / 卖家 / 排序 / 分页，一次请求全支持 */
       list: function (params) { return request("GET", "/api/goods" + query(params)); },
       detail: function (id) { return request("GET", "/api/goods/" + encodeURIComponent(id)); },
       publish: function (payload) { return request("POST", "/api/goods", payload); },
-    update: function (id, payload) { return request("PUT", "/api/goods/" + encodeURIComponent(id), payload); },
-    remove: function (id) { return request("DELETE", "/api/goods/" + encodeURIComponent(id)); },
+      update: function (id, payload) { return request("PUT", "/api/goods/" + encodeURIComponent(id), payload); },
+      remove: function (id) { return request("DELETE", "/api/goods/" + encodeURIComponent(id)); },
       changeStatus: function (id, status) { return request("POST", "/api/goods/" + encodeURIComponent(id) + "/status", { status: status }); },
       /** 补图（BR07）：「待补图」的商品补到有图就自动回「在售」 */
       addImages: function (id, images) { return request("POST", "/api/goods/" + encodeURIComponent(id) + "/images", { images: images }); }
@@ -119,7 +121,10 @@
       list: function () { return request("GET", "/api/conversations"); },
       messages: function (id) { return request("GET", "/api/conversations/" + encodeURIComponent(id) + "/messages"); },
       send: function (id, text) { return request("POST", "/api/conversations/" + encodeURIComponent(id) + "/messages", { text: text }); },
-      bargain: function (id, price) { return request("POST", "/api/conversations/" + encodeURIComponent(id) + "/bargain", { price: price }); },
+      bargain: function (id, price, goodsId) { return request("POST", "/api/conversations/" + encodeURIComponent(id) + "/bargain", { price: price, goodsId: goodsId }); },
+      accept: function (id, messageId) {
+        return request("POST", "/api/conversations/" + encodeURIComponent(id) + "/bargain/" + encodeURIComponent(messageId) + "/accept", {});
+      },
       open: function (goodsId) { return request("POST", "/api/conversations/open", { goodsId: goodsId }); },
       openWant: function (wantId) { return request("POST", "/api/conversations/open", { wantId: wantId }); }
     },
@@ -128,7 +133,9 @@
     orders: {
       list: function (role) { return request("GET", "/api/orders" + query({ role: role || "all" })); },
       detail: function (id) { return request("GET", "/api/orders/" + encodeURIComponent(id)); },
-      create: function (goodsId, meetPlace, meetAt) { return request("POST", "/api/orders", { goodsId: goodsId, meetPlace: meetPlace, meetAt: meetAt }); },
+      create: function (goodsId, meetPlace, meetAt, offerId) {
+        return request("POST", "/api/orders", { goodsId: goodsId, meetPlace: meetPlace, meetAt: meetAt, offerId: offerId });
+      },
       /** 成功 → 200 的 PayResult；失败 → 402，由调用方 catch（e.isPayFail）走「失败回执 + 重试」 */
       pay: function (id, method) { return request("POST", "/api/orders/" + encodeURIComponent(id) + "/pay", { method: method }); },
       payments: function (id) { return request("GET", "/api/orders/" + encodeURIComponent(id) + "/payments"); },
@@ -187,7 +194,14 @@
     /* ---------- 用户与求购 ---------- */
     userCredit: function (id) { return request("GET", "/api/users/" + encodeURIComponent(id) + "/credit"); },
     wants: function () { return request("GET", "/api/wants"); },
+    previewWant: function (id) { return request("GET", "/api/me/wants/" + encodeURIComponent(id) + "/matches"); },
+    wantAlert: function (id, enabled, revision) {
+      return request("PUT", "/api/me/wants/" + encodeURIComponent(id) + "/alert", { enabled: enabled, revision: revision });
+    },
     publishWant: function (payload) { return request("POST", "/api/wants", payload); },
+    setWantOpen: function (id, open) {
+      return request("PUT", "/api/wants/" + encodeURIComponent(id) + "/status", { open: open });
+    },
     updateWant: function (id, payload) { return request("PUT", "/api/wants/" + encodeURIComponent(id), payload); },
     closeWant: function (id) { return request("POST", "/api/wants/" + encodeURIComponent(id) + "/close", {}); }
   };

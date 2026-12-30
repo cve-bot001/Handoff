@@ -8,8 +8,9 @@ import edu.neusoft.tongchuangji.dto.Requests;
 import edu.neusoft.tongchuangji.service.GoodsService;
 import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -39,9 +40,10 @@ public class GoodsController {
             @RequestParam(defaultValue = "latest") String sort,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size,
+            @Valid @ModelAttribute Requests.GoodsFilter filter,
             HttpSession session) {
         String me = SessionUtil.currentUserIdOrNull(session);
-        return ApiResponse.ok(goods.list(cat, tag, keyword, status, seller, sort, page, size, me));
+        return ApiResponse.ok(goods.list(cat, tag, keyword, status, seller, sort, page, size, me, filter));
     }
 
     @GetMapping("/{id}")
@@ -87,10 +89,8 @@ public class GoodsController {
     /** 补图（BR07）：「待补图」的商品补到有图就自动回「在售」；只有发布者本人能补 */
     @PostMapping("/{id}/images")
     public ApiResponse<GoodsCard.Detail> addImages(@PathVariable String id,
-                                                   @RequestBody java.util.Map<String, Object> body,
+                                                   @Valid @RequestBody Requests.AddImages body,
                                                    HttpSession session) {
-        @SuppressWarnings("unchecked")
-        java.util.List<String> urls = (java.util.List<String>) body.get("images");
-        return ApiResponse.ok(goods.addImages(SessionUtil.currentUserId(session), id, urls));
+        return ApiResponse.ok(goods.addImages(SessionUtil.currentUserId(session), id, body.images()));
     }
 }

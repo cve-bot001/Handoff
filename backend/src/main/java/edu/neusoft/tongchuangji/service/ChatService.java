@@ -9,9 +9,11 @@ import edu.neusoft.tongchuangji.repository.ChatRepository;
 import edu.neusoft.tongchuangji.repository.GoodsRepository;
 import edu.neusoft.tongchuangji.repository.MeRepository;
 import edu.neusoft.tongchuangji.repository.UserRepository;
+import edu.neusoft.tongchuangji.repository.TradeOfferRepository;
 import edu.neusoft.tongchuangji.ws.RealtimeEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -36,10 +38,12 @@ public class ChatService {
     private final AuthService auth;
     private final RiskControl risk;
     private final ApplicationEventPublisher events;
+    private final TradeOfferRepository offers;
+    private final TradeOfferService trade;
 
     public ChatService(ChatRepository chat, UserRepository users, GoodsRepository goods,
                        MeRepository me, AuthService auth, RiskControl risk,
-                       ApplicationEventPublisher events) {
+                       ApplicationEventPublisher events, TradeOfferRepository offers, TradeOfferService trade) {
         this.chat = chat;
         this.users = users;
         this.goods = goods;
@@ -47,6 +51,8 @@ public class ChatService {
         this.auth = auth;
         this.risk = risk;
         this.events = events;
+        this.offers = offers;
+        this.trade = trade;
     }
 
     // ---------------- 会话列表 ----------------
@@ -81,7 +87,7 @@ public class ChatService {
                     g == null ? null : g.title(),
                     g == null ? null : g.cover(),
                     g == null ? null : g.price(),
-                    v.wantTitle(),
+                    v.wantId(), v.wantTitle(),
                     v.unread(),
                     v.lastText(), v.lastType(),
                     v.lastAt() == null ? "" : v.lastAt().toString(),
@@ -94,7 +100,10 @@ public class ChatService {
 
     public record MessagePage(String convId, ConversationItem head, List<ConversationItem.Message> messages,
                               boolean counterpartVerified, int myBargainUsed, int bargainLimit,
-                              String riskHint) {
+                              String riskHint, WantContext want) {
+    }
+
+    public record WantContext(String rangeText, String description, boolean open, boolean mine, String title) {
     }
 
     /** 读消息顺带标记已读：打开就算看过，这与「未读角标」是同一件事的两面 */
@@ -112,8 +121,9 @@ public class ChatService {
         GoodsRepository.GoodsRow g = c.goodsId() == null ? null
                 : goods.findById(c.goodsId()).orElse(null);
 
+        Map<Long, ConversationItem.Offer> available = offers.forConversation(convId);
         List<ConversationItem.Message> msgs = rows.stream()
-                .map(m -> toMessage(userId, m))
+                .map(m -> toMessage(userId, m, available.get(m.id())))
                 .toList();
 
         ConversationItem head = new ConversationItem(
@@ -122,7 +132,7 @@ public class ChatService {
                 peer == null ? "同" : peer.nickname().substring(0, 1),
                 peer != null && peer.online(),
                 c.goodsId(), g == null ? null : g.title(), g == null ? null : g.cover(),
-                g == null ? null : g.price(), c.wantTitle(), 0,
+                g == null ? null : g.price(), c.wantId(), c.wantTitle(), 0,
                 msgs.isEmpty() ? "" : (msgs.get(msgs.size() - 1).text() == null ? "" : msgs.get(msgs.size() - 1).text()),
                 msgs.isEmpty() ? "text" : msgs.get(msgs.size() - 1).type(),
                 "", "");
@@ -132,18 +142,21 @@ public class ChatService {
         String riskHint = offsite
                 ? "请勿脱离平台交易：对话中出现了站外引流或私下转账关键词，请坚持平台内模拟托管与校内面交"
                 : null;
+        WantContext want = c.wantId() == null ? null : me.findWant(c.wantId())
+                .map(w -> new WantContext(Fmt.rangeText(w.rangeMin(), w.rangeMax()), w.description(), w.open(), userId.equals(w.byUserId()), w.title()))
+                .orElse(null);
         return new MessagePage(convId, head, msgs,
                 peer == null || "verified".equals(peer.verifyStatus()),
-                chat.countBargainRounds(convId, userId), BARGAIN_ROUND_LIMIT, riskHint);
+                chat.countBargainRounds(convId, userId), BARGAIN_ROUND_LIMIT, riskHint, want);
     }
 
-    private ConversationItem.Message toMessage(String me, ChatRepository.MessageRow m) {
+    private ConversationItem.Message toMessage(String me, ChatRepository.MessageRow m, ConversationItem.Offer offer) {
         return new ConversationItem.Message(
                 m.id(), m.fromId(), me.equals(m.fromId()), m.type(), m.text(),
                 m.price(), m.round(), "bargain".equals(m.type()) ? BARGAIN_ROUND_LIMIT : null,
                 m.state(), Labels.bargainState(m.state()),
                 m.createdAt() == null ? "" : m.createdAt().toString(),
-                Fmt.chatTime(m.createdAt()));
+                Fmt.chatTime(m.createdAt()), offer);
     }
 
     // ---------------- 发消息 ----------------
@@ -152,9 +165,12 @@ public class ChatService {
     public ConversationItem.Message send(String userId, String convId, Requests.SendMessage req) {
         ChatRepository.ConversationRow c = requireParticipant(userId, convId);
         auth.requireVerified(userId);
+        if (c.wantId() != null) {
+            chat.countFirstWantResponse(convId, userId);
+        }
         chat.insertMessage(convId, userId, "text", req.text().trim(), null, null, null);
         List<ChatRepository.MessageRow> rows = chat.listMessages(convId);
-        ConversationItem.Message msg = toMessage(userId, rows.get(rows.size() - 1));
+        ConversationItem.Message msg = toMessage(userId, rows.get(rows.size() - 1), null);
         pushToPeer(c, userId, convId, msg);
         return msg;
     }
@@ -164,7 +180,7 @@ public class ChatService {
      * 上限按「同一方在同一会话里的议价条数」算：到顶就明确告诉用户为什么不能再发，
      * 而不是让按钮失灵却不说原因。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ConversationItem.Message bargain(String userId, String convId, Requests.Bargain req) {
         ChatRepository.ConversationRow c = requireParticipant(userId, convId);
         auth.requireVerified(userId);
@@ -176,21 +192,58 @@ public class ChatService {
         }
 
         BigDecimal price = req.price();
-        if (c.goodsId() != null) {
-            BigDecimal list = goods.findById(c.goodsId())
-                    .map(GoodsRepository.GoodsRow::price).orElse(null);
-            if (list != null && price.compareTo(list) > 0) {
-                throw BizException.badRequest("出价不能高于挂牌价 " + Fmt.money(list));
+        String goodsId = c.goodsId();
+        if (req.goodsId() != null) {
+            if (goodsId != null && !goodsId.equals(req.goodsId())) {
+                throw BizException.badRequest("不能在商品会话中替换商品");
+            }
+            if (goodsId == null) {
+                if (c.wantId() == null) throw BizException.conflict("历史话题无法关联实物");
+                var want = me.lockWant(c.wantId()).orElseThrow(() -> BizException.notFound("求购不存在"));
+                if (!want.open()) throw BizException.conflict("求购已关闭，不能再关联实物");
+                if (userId.equals(want.byUserId())) throw BizException.forbidden("求购者不能给自己报价");
+                goodsId = req.goodsId();
+            }
+        }
+        GoodsRepository.GoodsRow item = null;
+        if (goodsId != null) {
+            item = goods.lockById(goodsId).orElseThrow(() -> BizException.notFound("商品不存在"));
+            if (c.wantId() != null && !item.sellerId().equals(userId)) {
+                throw BizException.forbidden("只能关联自己发布的商品");
+            }
+            if (!"onSale".equals(item.status()) && req.goodsId() != null) {
+                throw BizException.conflict("只能关联仍在售的商品");
+            }
+            if (price.compareTo(item.price()) > 0) {
+                throw BizException.badRequest("出价不能高于挂牌价 " + Fmt.money(item.price()));
             }
         }
 
         int round = used + 1;
         String text = "出价 " + Fmt.money(price) + "（第 " + round + " 轮）";
+        if (c.wantId() != null) {
+            chat.countFirstWantResponse(convId, userId);
+        }
         chat.insertMessage(convId, userId, "bargain", text, price, round, "pending");
         List<ChatRepository.MessageRow> rows = chat.listMessages(convId);
-        ConversationItem.Message msg = toMessage(userId, rows.get(rows.size() - 1));
+        ChatRepository.MessageRow last = rows.get(rows.size() - 1);
+        ConversationItem.Offer offer = null;
+        if (item != null && "onSale".equals(item.status())) {
+            String buyerId = item.sellerId().equals(c.userA()) ? c.userB() : c.userA();
+            offers.issue(convId, last.id(), goodsId, c.wantId(), buyerId);
+            offer = offers.find(last.id()).orElseThrow().detail();
+        }
+        ConversationItem.Message msg = toMessage(userId, last, offer);
         pushToPeer(c, userId, convId, msg);
         return msg;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void accept(String userId, String convId, long messageId) {
+        auth.requireVerified(userId);
+        ChatRepository.ConversationRow c = requireParticipant(userId, convId);
+        trade.accept(userId, convId, messageId);
+        pushToPeer(c, userId, convId, null);
     }
 
     /** 聊天消息只推送给对端；发送方自己已有本地渲染，不重复推 */
@@ -205,24 +258,22 @@ public class ChatService {
 
     // ---------------- 开新会话 ----------------
 
-    @Transactional
+    // 对同一商品或求购的请求等到行锁后，需要读到前一笔事务刚提交的会话。
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public String openWith(String userId, Requests.OpenChat req) {
         auth.requireVerified(userId);
 
         String goodsId = req.goodsId();
         if (goodsId != null && !goodsId.isBlank()) {
-            GoodsRepository.GoodsRow g = goods.findById(goodsId)
+            String peerId = goods.lockSellerId(goodsId)
                     .orElseThrow(() -> BizException.notFound("这件商品不在了"));
-            if (g.sellerId().equals(userId)) {
+            if (peerId.equals(userId)) {
                 throw BizException.badRequest("这是你自己发布的商品，不用和自己聊");
             }
-            final String peerId = g.sellerId();
-            final String gid = goodsId;
-            return chat.findBetween(userId, peerId, gid)
-                    .map(ChatRepository.ConversationRow::id)
+            return chat.findBetween(userId, peerId, goodsId, null)
                     .orElseGet(() -> {
                         String id = chat.nextConvId();
-                        chat.insertConversation(id, userId, peerId, gid, null);
+                        chat.insertConversation(id, userId, peerId, goodsId, null, null);
                         return id;
                     });
         }
@@ -232,33 +283,20 @@ public class ChatService {
         if (wantId == null || wantId.isBlank()) {
             throw BizException.badRequest("缺少要沟通的对象");
         }
-        MeRepository.WantRow w = me.findWant(wantId)
+        MeRepository.WantRow w = me.lockWant(wantId)
                 .orElseThrow(() -> BizException.notFound("这条求购不在了"));
+        if (!w.open()) {
+            throw BizException.conflict("这条求购已关闭，请刷新求购广场");
+        }
         if (w.byUserId().equals(userId)) {
             throw BizException.badRequest("这是你自己发布的求购");
         }
         final String peerId = w.byUserId();
         final String title = w.title();
-        return chat.findBetween(userId, peerId, null)
-                .map(ChatRepository.ConversationRow::id)
+        return chat.findBetween(userId, peerId, null, w.id())
                 .orElseGet(() -> {
                     String id = chat.nextConvId();
-                    chat.insertConversation(id, userId, peerId, null, title);
-                    return id;
-                });
-    }
-
-    /** 会话可能刚被创建：给前端一个「按商品打开」的便捷入口，找不到就直接建 */
-    public String openByGoods(String userId, String goodsId) {
-        var g = goods.findById(goodsId).orElseThrow(() -> BizException.notFound("这件商品不在了"));
-        if (g.sellerId().equals(userId)) {
-            throw BizException.badRequest("这是你自己发布的商品");
-        }
-        return chat.findBetween(userId, g.sellerId(), goodsId)
-                .map(ChatRepository.ConversationRow::id)
-                .orElseGet(() -> {
-                    String id = chat.nextConvId();
-                    chat.insertConversation(id, userId, g.sellerId(), goodsId, null);
+                    chat.insertConversation(id, userId, peerId, null, w.id(), title);
                     return id;
                 });
     }
@@ -268,7 +306,7 @@ public class ChatService {
     }
 
     private ChatRepository.ConversationRow requireParticipant(String userId, String convId) {
-        ChatRepository.ConversationRow c = chat.findConversation(convId)
+        ChatRepository.ConversationRow c = chat.lockConversation(convId)
                 .orElseThrow(() -> BizException.notFound("这个会话不在了"));
         // 不是参与方就直接拒绝——别人的私聊内容不该因为猜到编号就能读到
         if (!c.userA().equals(userId) && !c.userB().equals(userId)) {

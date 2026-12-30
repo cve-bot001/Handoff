@@ -11,15 +11,15 @@
  * 用 channel=msedge 走系统自带的 Edge，不下载浏览器。
  *
  * 用法：
- *   NODE_PATH=D:\.workbuddy\binaries\node\workspace/node_modules \
- *   <node> 系统实现\tools\e2e.js [base_url]
+ *   可用 BROWSER_CHANNEL=chrome 选择 Chrome，默认使用 Edge。
+ *   node tools/e2e.js [base_url]
  * ============================================================ */
 const { chromium } = require("playwright-core");
 const path = require("path");
 const fs = require("fs");
 
-const BASE = process.argv[2] || "http://127.0.0.1:8080";
-const OUT = path.resolve(__dirname, "..", "artifacts/screenshots");
+const BASE = process.argv[2] || "http://127.0.0.1:8081";
+const OUT = process.env.SCREENSHOT_DIR || path.resolve(__dirname, "..", "artifacts/screenshots");
 const PHONE = "13812340000";     // U01 林晚
 const PASSWORD = "123456";
 
@@ -36,7 +36,7 @@ function ok(name, cond, detail) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
 
   async function fresh(w = 390, h = 844) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });

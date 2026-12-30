@@ -1,0 +1,119 @@
+{
+  "startedAt": "2026-12-30T02:08:01+00:00",
+  "sourceSha256": "79e285588d7ee0b356b032a577e61faccfcdf9f4de0c3be0f8863f25d74406d5",
+  "secondInstance": true,
+  "databaseVersion": "5.7.44",
+  "browserChannel": "chrome",
+  "results": [
+    {
+      "script": "smoke_api.py",
+      "exitCode": 0,
+      "durationMs": 714
+    },
+    {
+      "script": "_check_complete.py",
+      "exitCode": 0,
+      "durationMs": 258
+    },
+    {
+      "script": "_check_admin_risk.py",
+      "exitCode": 0,
+      "durationMs": 549
+    },
+    {
+      "script": "_check_payment.py",
+      "exitCode": 0,
+      "durationMs": 362
+    },
+    {
+      "script": "_check_lifecycle.py",
+      "exitCode": 0,
+      "durationMs": 26666
+    },
+    {
+      "script": "_check_order_timeout.py",
+      "exitCode": 0,
+      "durationMs": 2140
+    },
+    {
+      "script": "_check_receive_timeout.py",
+      "exitCode": 0,
+      "durationMs": 1708
+    },
+    {
+      "script": "_check_party_flow.py",
+      "exitCode": 0,
+      "durationMs": 174
+    },
+    {
+      "script": "_check_infra.py",
+      "exitCode": 0,
+      "durationMs": 1552
+    },
+    {
+      "script": "_check_ws.py",
+      "exitCode": 0,
+      "durationMs": 546
+    },
+    {
+      "script": "_check_demand.py",
+      "exitCode": 0,
+      "durationMs": 310
+    },
+    {
+      "script": "_check_market.py",
+      "exitCode": 0,
+      "durationMs": 7943
+    },
+    {
+      "script": "e2e.js",
+      "exitCode": 0,
+      "durationMs": 70802
+    },
+    {
+      "script": "_check_cate.js",
+      "exitCode": 0,
+      "durationMs": 8836
+    },
+    {
+      "script": "_check_detail.js",
+      "exitCode": 0,
+      "durationMs": 7254
+    },
+    {
+      "script": "_check_publish.js",
+      "exitCode": 0,
+      "durationMs": 5971
+    },
+    {
+      "script": "_check_complete_e2e.js",
+      "exitCode": 0,
+      "durationMs": 19801
+    },
+    {
+      "script": "_check_admin_e2e.js",
+      "exitCode": 0,
+      "durationMs": 28675
+    },
+    {
+      "script": "_check_payment_e2e.js",
+      "exitCode": 0,
+      "durationMs": 13824
+    },
+    {
+      "script": "_check_lifecycle_e2e.js",
+      "exitCode": 0,
+      "durationMs": 16518
+    },
+    {
+      "script": "_check_demand_e2e.js",
+      "exitCode": 0,
+      "durationMs": 4385
+    },
+    {
+      "script": "_check_market_e2e.js",
+      "exitCode": 0,
+      "durationMs": 24128
+    }
+  ]
+}

@@ -7,22 +7,17 @@
 用法：python tools/_check_infra.py [base_url]
 说明：脚本会写库（下订单、写审计、制造失败计数），跑完建议 verify_all.py 复位。
 """
-import os
 import http.cookiejar
 import json
-import subprocess
+from check_env import mysql, redis_cli
 import sys
 import time
 import urllib.error
 import urllib.request
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/")
-MYSQL = r"D:\php\phpstudy\phpstudy_pro\Extensions\MySQL5.7.26\bin\mysql.exe"
-DB = "tongchuangji"
 U01, PWD = "13812340000", "123456"
 ADMIN = "13000000000"
-DOCKER = r"D:\Docker\Docker\resources\bin\docker.EXE"
-REDIS_CLI = r"D:\Document\班级\作业\javaweb\第三周\同窗集-校园二手交易平台\系统实现\artifacts\redis\redis-cli.exe"
 
 ok_count = fail_count = 0
 
@@ -65,29 +60,11 @@ def call(opener, method, path, body=None, ip=None):
             return e.code, {"raw": raw}, dict(e.headers)
 
 
-def mysql(sql):
-    r = subprocess.run([MYSQL, "-uroot", "-proot", "-N", "-B", DB, "-e", sql],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return (r.stdout or "").strip()
-
-
-def redis_cli(*args):
-    """优先便携版 redis-cli.exe；否则回退 Docker 容器。"""
-    if os.path.exists(REDIS_CLI):
-        cmd = [REDIS_CLI, *args]
-    else:
-        cmd = [DOCKER, "exec", "tcj-redis", "redis-cli", *args]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return (r.stdout or "").strip()
-
-
 def redis_keys(pattern):
     """用 SCAN 游标循环取键：Windows 版 Redis 5.0 redis-cli 的 --scan 在部分环境返回空。"""
     keys, cursor = [], "0"
     while True:
-        r = subprocess.run([REDIS_CLI, "SCAN", cursor, "MATCH", pattern, "COUNT", "100"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace")
-        lines = (r.stdout or "").strip().splitlines()
+        lines = redis_cli("SCAN", cursor, "MATCH", pattern, "COUNT", "100").splitlines()
         if not lines:
             break
         cursor = lines[0].strip()

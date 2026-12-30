@@ -45,6 +45,25 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(40400, "资源不存在：" + e.getResourcePath(), null));
     }
 
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Object>> handleParameter(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException e) {
+        String message = "参数 " + e.getName() + " 格式不正确";
+        return ResponseEntity.badRequest().body(ApiResponse.fail(40001, message, Map.of(e.getName(), message)));
+    }
+
+    @ExceptionHandler({org.springframework.http.converter.HttpMessageNotReadableException.class,
+            org.springframework.web.bind.MissingServletRequestParameterException.class,
+            org.springframework.web.multipart.support.MissingServletRequestPartException.class})
+    public ResponseEntity<ApiResponse<Object>> handleMalformedRequest(Exception e) {
+        return ResponseEntity.badRequest().body(ApiResponse.fail(40000, "缺少必填参数或请求格式错误", null));
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Object>> handleOversize() {
+        return ResponseEntity.status(413).body(ApiResponse.fail(41300, "上传文件过大，每张图片最大 5 MB", null));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Object>> handleOther(Exception e) {
         // 未预料的错误：对外只说「服务器开小差了」，细节留在服务端日志里

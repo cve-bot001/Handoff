@@ -29,15 +29,14 @@ spring:
       timeout: 2h
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/tongchuangji?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
-    username: root
-    # 本地默认 root；部署时用环境变量 DB_PASSWORD 覆盖，仓库里不放明文
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/tongchuangji?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
     password: ${DB_PASSWORD:root}
     hikari:
       maximum-pool-size: 10
       connection-timeout: 5000
       pool-name: tcj-pool
-  # 前端页面直接由本服务托管：从 backend/ 目录启动时，../frontend 就是前端根。
+  # 开发目录优先，独立 jar 使用内置页面。
   # 这样前后端同源，Cookie 会话天然生效，也不需要配 CORS。
   web:
     resources:
@@ -53,6 +52,8 @@ spring:
       max-file-size: 5MB
       max-request-size: 20MB
   jackson:
+    deserialization:
+      accept-float-as-int: false
     default-property-inclusion: always
     time-zone: Asia/Shanghai
     date-format: yyyy-MM-dd HH:mm:ss
@@ -86,9 +87,6 @@ app:
     enabled: true
     zset-key: 'tcj:order:delay'
     scan-ms: 1000
-  pay:
-    # 模拟支付：为了让「支付失败」可演示（Q09），订单金额的末两位等于该值时判定失败
-    fail-amount-tail: "99"
   order:
     # 下单后多久未支付就自动取消并把商品放回在售（分钟）。
     # 不设这个窗口的话，买家拍下不付款会把商品永久卡在「已预订」。

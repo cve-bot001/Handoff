@@ -14,6 +14,7 @@ import edu.neusoft.tongchuangji.repository.OrderRepository;
 import edu.neusoft.tongchuangji.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -37,7 +38,7 @@ public class GoodsService {
     /** 只接受本服务上传接口吐出来的路径。注意 UploadService 存在 /uploads/g/ 子目录下，
      *  这条正则要与它的 URL 前缀保持一致；出现 ".." 之外的路径段一律拒。 */
     private static final java.util.regex.Pattern IMG_PATH =
-            java.util.regex.Pattern.compile("^/uploads/g/[A-Za-z0-9._-]+$");
+            java.util.regex.Pattern.compile("^/uploads/g/[A-Za-z0-9_-]+[.](?:png|jpe?g|webp|gif)$");
 
     private final GoodsRepository goods;
     private final UserRepository users;
@@ -47,10 +48,11 @@ public class GoodsService {
     private final AuthService auth;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final RiskControl risk;
+    private final UploadService uploads;
 
     public GoodsService(GoodsRepository goods, UserRepository users, MetaRepository meta,
                         MeRepository me, OrderRepository orders, AuthService auth,
-                        com.fasterxml.jackson.databind.ObjectMapper json, RiskControl risk) {
+                        com.fasterxml.jackson.databind.ObjectMapper json, RiskControl risk, UploadService uploads) {
         this.goods = goods;
         this.users = users;
         this.meta = meta;
@@ -59,6 +61,7 @@ public class GoodsService {
         this.auth = auth;
         this.json = json;
         this.risk = risk;
+        this.uploads = uploads;
     }
 
     /** 库里存的是 JSON 数组字符串；解析失败当没图处理，别让一张坏数据拖垮整个列表 */
@@ -83,7 +86,7 @@ public class GoodsService {
     }
 
     /** 发布/补图共用的校验：数量、路径白名单、去重 */
-    private List<String> normalizeImages(List<String> in) {
+    private List<String> normalizeImages(String userId, List<String> in, List<String> existing) {
         if (in == null || in.isEmpty()) return List.of();
         if (in.size() > MAX_IMAGES) {
             throw BizException.badRequest("最多上传 " + MAX_IMAGES + " 张商品图");
@@ -91,12 +94,31 @@ public class GoodsService {
         List<String> out = new ArrayList<>();
         for (String u : in) {
             if (u == null || u.isBlank()) continue;
-            if (!IMG_PATH.matcher(u.trim()).matches()) {
-                throw BizException.badRequest("商品图路径不合法，请重新上传");
+            if (!existing.contains(u.trim())
+                    && (!IMG_PATH.matcher(u.trim()).matches() || !uploads.owns(userId, u.trim()))) {
+                throw BizException.badRequest("请使用本账号上传的有效实拍图");
             }
             if (!out.contains(u.trim())) out.add(u.trim());
         }
         return out;
+    }
+
+    /** 每张图片最多 3 个点。服务端只接受当前商品相册里的路径，不能错贴到其他图片。 */
+    private List<Requests.PhotoMarker> checkedMarkers(List<String> images, List<Requests.PhotoMarker> markers) {
+        if (markers == null) return List.of();
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (var point : markers) {
+            if (!images.contains(point.imageUrl())) {
+                throw BizException.badRequest("瑕疵标注必须对应本次提交的实拍图");
+            }
+            if (counts.merge(point.imageUrl(), 1, Integer::sum) > 3) {
+                throw BizException.badRequest("每张实拍图最多标 3 处瑕疵");
+            }
+            if (!risk.goodsRiskWords("", point.note()).isEmpty()) {
+                throw BizException.badRequest("请修改瑕疵说明中的违规或引流内容");
+            }
+        }
+        return markers;
     }
 
     private Map<String, String> catNames() {
@@ -111,11 +133,21 @@ public class GoodsService {
     }
 
     public CardPage list(String cat, String tag, String keyword, String statusParam,
-                         String sellerId, String sort, int page, int size, String currentUserId) {
+                         String sellerId, String sort, int page, int size, String currentUserId,
+                         Requests.GoodsFilter filter) {
+        if (filter.minPrice() != null && filter.maxPrice() != null && filter.minPrice().compareTo(filter.maxPrice()) > 0) {
+            throw BizException.badRequest("最低价不能高于最高价");
+        }
         List<String> statuses = (statusParam == null || statusParam.isBlank())
                 ? List.of()
                 : List.of(statusParam.split(","));
-        GoodsRepository.Page p = goods.search(cat, tag, keyword, statuses, sellerId, sort, page, size);
+        boolean own = currentUserId != null && currentUserId.equals(sellerId);
+        List<String> allowed = own ? List.of("onSale", "reserved", "needPhoto", "soldOut", "offShelf", "pendingReview")
+                : List.of("onSale", "reserved", "needPhoto", "soldOut");
+        if (!allowed.containsAll(statuses)) throw BizException.badRequest("商品状态筛选无效");
+        String excludedSeller = Boolean.TRUE.equals(filter.excludeMine()) ? currentUserId : null;
+        GoodsRepository.Page p = goods.search(cat, tag, keyword, statuses, sellerId, sort, page, size,
+                filter.minPrice(), filter.maxPrice(), excludedSeller);
         Map<String, String> cats = catNames();
         List<GoodsCard> cards = cards(p.items(), cats, currentUserId);
         return new CardPage(cards, p.total(), p.page(), p.size(), p.hasMore(),
@@ -216,12 +248,12 @@ public class GoodsService {
                 favorited, hint,
                 mineActive ? activeId : null, activeStatus, activeLabel,
                 MeetPlaces.suggest(),
-                "资金由平台托管（模拟），确认收货后才会打给卖家", riskTip);
+                "资金由平台托管（模拟），确认收货后才会打给卖家", riskTip, goods.markers(goodsId));
     }
 
     // ---------------- 发布 ----------------
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public GoodsCard.Detail publish(String userId, Requests.Publish req) {
         auth.requireVerified(userId);
 
@@ -250,7 +282,8 @@ public class GoodsService {
                 : req.cover();
 
         // 实拍图：有图直接在售；没图按 BR07 进「待补图」，72 小时内补
-        List<String> images = normalizeImages(req.images());
+        List<String> images = normalizeImages(userId, req.images(), List.of());
+        var markers = checkedMarkers(images, req.markers());
 
         String id = goods.nextId();
         String title = req.title().trim();
@@ -277,6 +310,7 @@ public class GoodsService {
                 status, cover, images.isEmpty() ? null : toJson(images),
                 0, 0, desc, photoLeft, null, null, auditNote);
         goods.insert(row);
+        if (!markers.isEmpty()) goods.replaceMarkers(id, markers);
         if ("pendingReview".equals(status)) {
             me.addNotification(userId, "你的商品《" + title + "》已提交审核（" + auditNote + "），管理员通过后才会展示");
         }
@@ -294,15 +328,18 @@ public class GoodsService {
      * 补图（BR07 的另一半）：卖家本人给商品追加实拍图。
      * 「待补图」的商品补到有图就自动回「在售」——不然补了图还得再点一次上架，没人会记得。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public GoodsCard.Detail addImages(String userId, String goodsId, List<String> urls) {
-        GoodsRepository.GoodsRow g = goods.findById(goodsId)
+        GoodsRepository.GoodsRow g = goods.lockById(goodsId)
                 .orElseThrow(() -> BizException.notFound("这件商品不在了"));
         if (!g.sellerId().equals(userId)) {
             throw BizException.forbidden("只有发布者本人能补图");
         }
         List<String> keep = new ArrayList<>(parseImages(g.images()));
-        List<String> add = normalizeImages(urls);
+        if ("deleted".equals(g.status()) || "soldOut".equals(g.status()) || goods.hasActiveOrder(goodsId)) {
+            throw BizException.conflict("该商品现在不能补图");
+        }
+        List<String> add = normalizeImages(userId, urls, List.of());
         if (add.isEmpty()) {
             throw BizException.badRequest("没有可添加的图片");
         }
@@ -320,17 +357,18 @@ public class GoodsService {
     }
 
     /** 卖家自己上下架 / 标记已售出 / 补图完成 */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public GoodsCard.Detail changeStatus(String userId, String goodsId, String status) {
-        GoodsRepository.GoodsRow g = goods.findById(goodsId)
+        GoodsRepository.GoodsRow g = goods.lockById(goodsId)
                 .orElseThrow(() -> BizException.notFound("这件商品不在了"));
         if (!g.sellerId().equals(userId)) {
             throw BizException.forbidden("只有发布者本人能改这件商品的状态");
         }
-        List<String> allowed = List.of("onSale", "offShelf", "soldOut", "reserved");
+        List<String> allowed = List.of("onSale", "offShelf", "soldOut");
         if (!allowed.contains(status)) {
             throw BizException.badRequest("不支持的状态：" + status);
         }
+        if ("deleted".equals(g.status())) throw BizException.notFound("这件商品已删除");
         if ("pendingReview".equals(g.status())) {
             throw BizException.conflict("商品正在审核中，审核通过后才能上下架");
         }
@@ -351,7 +389,10 @@ public class GoodsService {
             goods.moveToPendingReview(goodsId, note);
             return detail(goodsId, userId);
         }
-        goods.updateStatus(goodsId, status);
+        if ("onSale".equals(status) && parseImages(g.images()).isEmpty()) {
+            throw BizException.conflict("请先上传实拍图再上架");
+        }
+        if (!status.equals(g.status())) goods.updateStatus(goodsId, status);
         return detail(goodsId, userId);
     }
 
@@ -359,9 +400,9 @@ public class GoodsService {
      * 编辑（P9）：只有发布者本人能改；分类不可改，标签必须属于本分类。
      * 有进行中的订单时拒绝——买家看到的价格/描述会与订单对不上。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public GoodsCard.Detail edit(String userId, String goodsId, Requests.EditGoods req) {
-        GoodsRepository.GoodsRow g = goods.findById(goodsId)
+        GoodsRepository.GoodsRow g = goods.lockById(goodsId)
                 .orElseThrow(() -> BizException.notFound("这件商品不在了"));
         if (!g.sellerId().equals(userId)) {
             throw BizException.forbidden("只有发布者本人能编辑这件商品");
@@ -374,6 +415,7 @@ public class GoodsService {
             throw BizException.conflict("这件商品还有进行中的订单" + (activeId.isEmpty() ? "" : " " + activeId)
                     + "，先处理完订单再改");
         }
+        if ("soldOut".equals(g.status())) throw BizException.conflict("已售商品不能再编辑");
         String wasStatus = g.status();
 
         MetaRepository.Category cat = meta.findAll().stream()
@@ -406,8 +448,15 @@ public class GoodsService {
         }
 
         // images == null 表示「这次不动图」；空数组才是「删光图」
+        List<String> existing = parseImages(g.images());
+        List<String> imgs = req.images() == null ? existing : normalizeImages(userId, req.images(), existing);
+        if (req.markers() != null || !imgs.equals(existing)) {
+            var next = req.markers() == null
+                    ? goods.markers(goodsId).stream().filter(point -> imgs.contains(point.imageUrl())).toList()
+                    : checkedMarkers(imgs, req.markers());
+            goods.replaceMarkers(goodsId, next);
+        }
         if (req.images() != null) {
-            List<String> imgs = normalizeImages(req.images());
             goods.updateImages(goodsId, toJson(imgs));
             if (imgs.isEmpty() && !"needPhoto".equals(g.status())) {
                 goods.toNeedPhoto(goodsId);      // 删光图 → 回待补图，重新计时 72 小时
@@ -437,9 +486,9 @@ public class GoodsService {
      * 删除（P9）：软删。历史订单与聊天记录仍引用这条商品，硬删会让它们变成孤儿；
      * 删除后在广场、我的发布、详情页都不可见。有进行中订单先处理订单。
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void remove(String userId, String goodsId) {
-        GoodsRepository.GoodsRow g = goods.findById(goodsId)
+        GoodsRepository.GoodsRow g = goods.lockById(goodsId)
                 .orElseThrow(() -> BizException.notFound("这件商品不在了"));
         if (!g.sellerId().equals(userId)) {
             throw BizException.forbidden("只有发布者本人能删除这件商品");
@@ -460,7 +509,8 @@ public class GoodsService {
         String st = (statusParam == null || statusParam.isBlank())
                 ? "onSale,reserved,soldOut,offShelf,needPhoto,pendingReview"
                 : statusParam;
-        return list(null, null, null, st, userId, "latest", page, size, userId);
+        return list(null, null, null, st, userId, "latest", page, size, userId,
+                new Requests.GoodsFilter(null, null, false));
     }
 
     public BigDecimal priceOf(String goodsId) {

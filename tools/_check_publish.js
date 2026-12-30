@@ -1,10 +1,10 @@
 /* 发布页改版专项：草稿不丢 / 分类联动 / 预览跟随 / 编辑预填
-   用法：NODE_PATH=D:\.workbuddy\binaries\node\workspace/node_modules <node> tools\_check_publish.js */
+   用法：node tools/_check_publish.js http://127.0.0.1:8081 */
 const { chromium } = require("playwright-core");
 const path = require("path");
 
-const BASE = "http://127.0.0.1:8081";
-const OUT = path.resolve(__dirname, "..", "artifacts/screenshots", "publish");
+const BASE = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
+const OUT = path.join(process.env.SCREENSHOT_DIR || path.resolve(__dirname, "..", "artifacts/screenshots"), "publish");
 let pass = 0, fail = 0;
 function ok(name, cond, detail) {
   if (cond) { pass++; console.log("  [PASS] " + name + (detail ? "  -> " + detail : "")); }
@@ -12,7 +12,7 @@ function ok(name, cond, detail) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errs = [];
@@ -95,7 +95,7 @@ function ok(name, cond, detail) {
   }
 
   ok("全程没有 JS 异常", errs.length === 0, errs.join(" | "));
-  browser.close().catch(() => {});   // 不 await：部分环境 close 会挂住，断言已跑完直接汇总退出
+  await browser.close();
   console.log("\n专项结果：" + pass + " 通过，" + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error("专项脚本异常：" + e.message); process.exit(2); });

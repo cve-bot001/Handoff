@@ -36,6 +36,8 @@
   var ui = {
     homeCat: "all",
     homeQ: "",          // 首页搜索关键词（后端 q 参数，标题/描述 LIKE）
+    homeAvailable: false,
+    homeNeed: null,     // 用户主动选择找物建议后，用原预算搜在售商品
     homeTag: "",        // 首页标签筛选（后端 tag 参数）
     homeSort: "latest",
     scrollFeed: false,  // 点分类/排序/搜索后把商品区滚进视野，别让人以为没反应
@@ -49,13 +51,20 @@
     homeTotal: 0,
     homeKey: "",          // 当前筛选组合；变了就重置累积
     homeQuery: null,
-    wantFilter: "open",   // 求购页：进行中 / 全部 / 已关闭
+    wantFilter: "open",   // 求购页：进行中 / 全部 / 已关闭 / 我的
     wantSort: "latest",   // 求购页：最新 / 响应最多
     wantCache: [],        // 求购列表缓存（筛选排序在前端做，不重复请求）
+    wantLocal: false,     // 仅汇总本校区公开需求
+    wantGroup: "",        // 从汇总展开的物品
+    needText: "",         // 只在求购广场当前页保留
+    needResult: null,
+    pendingWant: null,    // 登录和认证期间仅保留待确认品名和预算
     pubMode: "sell",
     pubTag: "",
+    pubMarkers: [],
     pubImages: [],      // 发布页已上传成功的商品图 url（≤3，与后端 MAX_IMAGES 一致）
     pubDraft: null,     // 发布页草稿（标题/价格/描述/专属字段）：整页重绘时据此回填，不丢输入
+    otherDraft: null,   // 两种发布模式各自保留草稿，避免把求购说明带到出售页
     editId: null,       // 正在编辑的商品 id（非空时发布页切成编辑模式）
     editData: null,     // 编辑时预加载的详情（避免表单先空后填）
     chatId: null,
@@ -310,7 +319,7 @@
       '<div class="topbar">' +
       (opt.home
         ? '<span class="logo">同</span><span class="brand">同窗集</span>' +
-          '<span class="spacer"></span><span class="campus">东校区</span>'
+          '<span class="spacer"></span><button class="market-shortcut" data-nav="#/market">校园行情 ↗</button>'
         : (opt.bare ? '<span class="logo">同</span><span class="brand">同窗集</span>'
                     : '<button class="tb-btn" data-nav="' + esc(opt.back || parentOf(location.hash)) + '">' + ICONS.back + '返回</button><b>' + esc(opt.title || "") + "</b>")) +
       '<span class="spacer"></span>' +
@@ -335,7 +344,8 @@
         S.categories.map(function (c) {
           return '<a data-cat="' + esc(c.id) + '" class="' + (onHome && ui.homeCat === c.id ? "on" : "") + '">' + esc(c.name) + "</a>";
         }).join("") +
-        '<a data-nav="#/wants" class="' + (onWants ? " on" : "") + '">求购广场</a>';
+        '<a data-nav="#/wants" class="' + (onWants ? " on" : "") + '">求购广场</a>' +
+        '<a href="#/market" class="' + (location.hash === "#/market" ? "on" : "") + '">校园行情</a>';
       vnav = '<div class="vnav"><div class="vwrap vnav-main">' +
         '<div class="logo" data-nav="#/home" data-home-reset><span class="logo-mark">同</span>' +
         '<span class="logo-txt"><b>同窗集</b><i>校园好物流转</i></span></div>' +
@@ -393,7 +403,7 @@
       h.indexOf("#/chat") === 0 ||
       h.indexOf("#/me") === 0 || h === "#/credit" ||
       h === "#/settings" || h === "#/history" || h.indexOf("#/order/") === 0 ||
-      h.indexOf("#/admin") === 0;   // 管理端（BR16）：未登录先引导登录，非管理员由服务端 403
+      h.indexOf("#/admin") === 0;   // 管理端：未登录先引导登录，非管理员由服务端 403
   }
   /**
    * 页面父级：所有「返回」都回父页面，不再用 history.back()。
@@ -447,8 +457,7 @@
   /** 统一的失败处理：401 一律回到登录页并记住来处；其余把后端那句人话原样说给用户 */
   function fail(e, prefix) {
     if (e && e.isAuth) {
-      S.me = null;
-      if (window.TCJ_WS) window.TCJ_WS.sync(false);
+      clearSessionState();
       S.pending = location.hash;
       location.hash = "#/login";
       toast("登录状态已失效，请重新登录");
@@ -458,7 +467,9 @@
   }
   function refreshBadges() {
     if (!S.me) { S.badges = { m: 0, n: 0 }; return Promise.resolve(); }
+    var userId = S.me.id;
     return api.me.view().then(function (v) {
+      if (!S.me || S.me.id !== userId) return;
       S.meView = v;
       S.me = v.user;
       S.badges = { m: v.unreadMessages, n: v.unreadNotices };
@@ -479,7 +490,7 @@
 
   /* ============================================================
    * 五、P01 登录与注册
-   *   验证码登录是主路径（S02）；密码登录保留给课堂演示（种子账号统一 123456）。
+   *   密码登录或注册，种子账号仅供隔离演示环境使用。
    *   第三方登录整体撤下（cave 拍板）：Q03 本就未接入，挂着「敬请期待」反而占地方。
    *   布局：桌面左图右表（图上压刊头），手机上图收成顶部横幅。
    * ============================================================ */
@@ -566,7 +577,7 @@
         '<div class="la-brand"><span class="la-logo">同</span>' +
           '<div><b>同窗集</b><span>TONGCHUANGJI · 校园好物流转</span></div></div>' +
         '<div class="la-quote"><p>同窗之间，把闲置交给下一个需要的人。</p>' +
-          '<span>教材 · 宿舍大件 · 同校数码 ／ 仅校内面交（BR04）</span></div>' +
+          '<span>教材 · 宿舍大件 · 同校数码 ／ 仅校内面交</span></div>' +
       "</div>" +
       /* 右：干净的表单纸面 */
       '<div class="login-form"><div class="lf-inner">' +
@@ -579,7 +590,7 @@
             (isReg ? "注册并登录" : "登录") + "</button>" +
           '<p class="form-msg" id="form-message" role="status" aria-live="polite"></p>' +
           '<div class="hint" style="text-align:center;margin-top:10px">' +
-            (isReg ? "新用户默认未认证，发布与私聊前需完成学生认证（BR01）"
+            (isReg ? "新用户默认未认证，发布与私聊前需完成学生认证"
                    : "演示账号 13812340000（林晚）／13912342210（周奕），密码 123456") + "</div>" +
         "</form>" +
         '<div class="lf-browse"><a href="javascript:;" data-nav="#/home">先随便逛逛 ›</a></div>' +
@@ -823,10 +834,10 @@
   /* 信任条：四条全部对应真实业务规则，不写做不到的承诺（Q01 资金流是模拟，就明说模拟） */
   function v1Trust() {
     var items = [
-      ["🛡", "学号实名", "认证后才能发布与私聊，校外人员进不来（BR01）"],
-      ["📍", "同校面交", "只做校内当面交易，不跑腿不快递（BR04）"],
+      ["🛡", "学号实名", "认证后才能发布与私聊，校外人员进不来"],
+      ["📍", "同校面交", "只做校内当面交易，不跑腿不快递"],
       ["⭐", "信誉分", "每单互评累积，分数在卖家主页公开可见"],
-      ["🤝", "托管资金（模拟）", "收款走平台模拟托管，货款当面两清"]
+      ["🤝", "托管资金（模拟）", "先模拟托管，面交确认后结算"]
     ];
     return '<div class="vwrap"><div class="vtrust">' + items.map(function (t) {
       return '<div class="t"><div class="vt-ic">' + t[0] + "</div><div><h4>" + t[1] + "</h4><p>" + t[2] + "</p></div></div>";
@@ -885,7 +896,7 @@
 
     /* 当前筛选已经由分类 chip / 标签 chip / 排序按钮 / 搜索框自己表达，
        这里只留结果数与「清除」；再重复一遍文字会把这一行挤成两行。 */
-    var hasFilter = cat !== "all" || !!ui.homeTag || !!q || (ui.homeSort || "latest") !== "latest";
+    var hasFilter = ui.homeAvailable || cat !== "all" || !!ui.homeTag || !!q || (ui.homeSort || "latest") !== "latest";
 
     return '<div class="filterbar" id="home-filter"><div class="fb-in">' +
       '<div class="fb-top">' +
@@ -895,6 +906,11 @@
       "</div>" +
       '<div class="fb-cats">' + chips + "</div>" +
       tagChips +
+      (ui.homeAvailable ? '<div class="need-active"><span>只看在售</span>' +
+        '<button class="chip" data-act="need-clear">显示全部状态</button></div>' : '') +
+      (ui.homeNeed ? '<div class="need-active"><span>在售商品' + (S.me ? ' · 已排除自己' : '') +
+        (budgetText(ui.homeNeed.range) ? ' · ' + esc(budgetText(ui.homeNeed.range)) : '') + '</span>' +
+        '<button class="chip" data-act="need-clear">切回普通搜索</button></div>' : '') +
       '<div class="fb-foot">' + sortHtml +
         '<div class="fb-meta"><span>共 <b>' + (total == null ? "—" : total) + "</b> 件</span>" +
           (hasFilter
@@ -927,7 +943,7 @@
         ? '<span class="cover-bdg st ' + esc(g.status) + '">' + esc(g.statusLabel) + "</span>"
         : "");
     var rep = g.sellerRep == null ? "新同学" : "信誉 " + g.sellerRep;
-    return '<div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' +
+    return '<div class="col"><div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' +
       '<div class="gcover">' + badge +
         '<button class="glove" data-fav="' + esc(g.id) + '" aria-label="收藏">' + ICONS.heart + "</button>" +
         imgbox(g.cover, "", g.images) + "</div>" +
@@ -941,7 +957,7 @@
       "</div>" +
       '<div class="quick"><button data-fav="' + esc(g.id) + '">♡ 想要</button>' +
         '<button data-chat-goods="' + esc(g.id) + '">💬 聊一聊</button></div>' +
-      "</div>";
+      "</div></div>";
   }
 
   function feedBottom(loaded, total) {
@@ -958,12 +974,8 @@
     var btn = document.querySelector('[data-act="home-more"]');
     if (btn) { btn.disabled = true; btn.textContent = "加载中…"; }
 
-    var query = ui.homeQuery;
-    var keyNow = (query.cat || "") + "|" + (query.tag || "") + "|" + (query.q || "") + "|" + query.sort;
-    api.goods.list({
-      cat: query.cat, tag: query.tag, q: query.q, sort: query.sort,
-      status: "onSale,reserved,needPhoto", page: (ui.homePage || 1) + 1, size: 20
-    }).then(function (page) {
+    var keyNow = ui.homeKey;
+    api.goods.list(Object.assign({}, ui.homeQuery, { page: ui.homePage + 1 })).then(function (page) {
       // 请求期间用户换了筛选/排序：这批结果作废，别续到新列表后面
       if (ui.homeKey !== keyNow) return;
       var seen = {};
@@ -974,7 +986,7 @@
 
       var box = document.getElementById("home-feed");
       if (box) {
-        box.innerHTML = '<div class="grid">' + ui.homeItems.map(homeCard).join("") + "</div>" +
+        box.innerHTML = '<div class="row row-cols-2 row-cols-md-3 row-cols-lg-4 g-3 campus-shelf">' + ui.homeItems.map(homeCard).join("") + "</div>" +
           feedBottom(ui.homeItems.length, ui.homeTotal);
       }
     }).catch(function (e) {
@@ -987,11 +999,22 @@
     var token = ++renderToken;
     var cat = ui.homeCat;
     var q = (ui.homeQ || "").trim();
+    if (ui.homeNeed && ui.homeNeed.topic.query !== q) ui.homeNeed = null;
+    var need = ui.homeNeed;
+    var query = {
+      cat: cat === "all" ? null : cat, tag: ui.homeTag || null, q: q || null,
+      sort: ui.homeSort || "latest", status: need || ui.homeAvailable ? "onSale" : "onSale,reserved,needPhoto",
+      page: 1, size: 20
+    };
+    if (need) {
+      query.minPrice = need.range.min;
+      query.maxPrice = need.range.max;
+      query.excludeMine = true;
+    }
     /* 筛选态（分类/标签/关键词）把营销区块收起来：筛选带和商品直接顶到导航下面，
        否则桌面端 hero 太高，点分类后首屏看起来毫无变化。 */
     /* 筛选组合变了就把「已加载」清空，否则加载更多会把上一个筛选的商品续进来 */
-    /* 与 loadMoreHome 里的 keyNow 用同一套规范化：分类 "all" 视同空 */
-    var feedKey = (cat === "all" ? "" : cat) + "|" + (ui.homeTag || "") + "|" + q + "|" + (ui.homeSort || "latest");
+    var feedKey = JSON.stringify(query);
     if (ui.homeKey !== feedKey) {
       ui.homeKey = feedKey;
       ui.homeItems = [];
@@ -999,7 +1022,7 @@
       ui.homeTotal = 0;
     }
 
-    var compact = cat !== "all" || !!ui.homeTag || !!q;
+    var compact = ui.homeAvailable || cat !== "all" || !!ui.homeTag || !!q;
     var wasCompact = ui.lastCompact;
     if (compact && !wasCompact) ui.scrollFeed = true;
     if (!compact && wasCompact) ui.scrollFeed = false;   // 回到首页视图时直接回顶，不留在半截
@@ -1058,9 +1081,9 @@
     var lastPage = null;
     var statsP = Promise.all([
       api.goods.list({ status: "onSale", page: 1, size: 3, sort: "hot" }),
-      api.wants().catch(function () { return []; })
+      api.wants().catch(function () { return null; })
     ]).then(function (rs) {
-      S.v1stats = { onsale: rs[0].total, wants: (rs[1] || []).length };
+      S.v1stats = { onsale: rs[0].total, wants: rs[1] ? rs[1].filter(function (w) { return w.open; }).length : "—" };
       S.v1hot = rs[0].items || [];
       return true;
     });
@@ -1071,12 +1094,11 @@
 
       var inner;
       if (items.length) {
-        inner = '<div id="home-feed"><div class="grid">' + grid + "</div>" +
+        inner = '<div id="home-feed"><div class="row row-cols-2 row-cols-md-3 row-cols-lg-4 g-3 campus-shelf">' + grid + "</div>" +
           feedBottom(items.length, page.total) + "</div>";
       } else if (q) {
-        inner = blockEmpty("🔍", '没有找到「' + q + '」相关的商品',
-          "换个关键词试试，或者点发布把你要卖的挂上来",
-          '<button class="btn ghost sm" data-act="clear-q">清除搜索</button>');
+        inner = blockEmpty("🔍", need ? '暂时没有符合条件的「' + q + '」在售' : '没有找到「' + q + '」相关的商品', "",
+          needResultHtml(need || demand.suggest(q), true));
       } else if (ui.homeTag) {
         inner = blockEmpty("🏷️", '没有「' + ui.homeTag + '」标签的商品',
           "换个标签，或回到全部看看别的同学在卖什么",
@@ -1108,21 +1130,14 @@
       render(lastPage);
     });
 
-    api.goods.list({
-        cat: cat === "all" ? null : cat,
-        tag: ui.homeTag || null,
-        q: q || null,
-        sort: ui.homeSort || "latest",
-        status: "onSale,reserved,needPhoto", page: 1, size: 20
-      })
+    api.goods.list(query)
       .then(function (page) {
         if (token !== renderToken) return;
         lastPage = page;
         ui.homeItems = page.items || [];
         ui.homePage = page.page || 1;
         ui.homeTotal = page.total || 0;
-        ui.homeQuery = { cat: cat === "all" ? null : cat, tag: ui.homeTag || null,
-                         q: q || null, sort: ui.homeSort || "latest" };
+        ui.homeQuery = query;
         render(page);
       })
       .catch(function (e) {
@@ -1170,7 +1185,7 @@
         var cls = g.status === "needPhoto" ? "danger" : (g.status === "reserved" ? "warn" : "info");
         banner = '<div class="banner ' + cls + '"><span>!</span><span><b>交易进行中</b>' + esc(d.activeHint) + "</span></div>";
       } else if (g.status === "needPhoto") {
-        banner = '<div class="banner danger"><span>!</span><span><b>待补图</b>发布后 72 小时内未补实物图将自动下架（BR07）。</span></div>';
+        banner = '<div class="banner danger"><span>!</span><span><b>待补图</b>发布后 72 小时内未补实物图将自动下架。</span></div>';
       } else if (g.status === "soldOut") {
         banner = '<div class="banner neutral"><span>·</span><span><b>已售出</b>看看卖家的其他在售商品吧。</span></div>';
       } else if (g.status === "pendingReview") {
@@ -1216,15 +1231,19 @@
          左边空、右边挤，页面重心整个歪掉；现在主图 1:1（手机 4:3），
          卖家传的第二张缩成 76px 的缩略图，跟在主图下面。 */
       var hasImgs = g.images && g.images.length;
-      /* 缩略条只在真有第二张时出现：一张图配一个「＋」空槽看着像是没传完 */
-      var thumbs = "";
-      if (hasImgs && g.images.length > 1) {
-        thumbs = imgbox(g.cover, "g-thumb", [g.images[1]]) +
-          '<div class="imgbox g-slot g-thumb" title="想看细节可私聊卖家要图">' +
-            '<span class="g-slot-ico">＋</span></div>';
-      }
+      var markers = d.markers || [];
+      var thumbs = !hasImgs || g.images.length === 1 ? "" : g.images.map(function (url, index) {
+        return '<button data-thumb="' + index + '" aria-pressed="' + (index === 0) + '" aria-label="查看第 ' + (index + 1) +
+          ' 张图">' + imgbox(g.cover, "g-thumb", [url]) + '</button>';
+      }).join("");
+      var defects = markers.length ? '<section class="defects"><h3>卖家标注了 ' + markers.length + ' 处瑕疵</h3>' +
+        markers.map(function (point, i) {
+          var imageIndex = g.images.indexOf(point.imageUrl);
+          return '<button data-check-mark="' + i + '"><b>图 ' + (imageIndex + 1) + '</b><span>' + esc(point.note) +
+            '</span><span aria-hidden="true">↗</span></button>';
+        }).join("") + '</section>' : "";
       var gNote = !hasImgs
-        ? '<div class="g-note">卖家还未上传实物图，可先私聊要求补拍；72 小时内不补将自动下架（BR07）</div>'
+        ? '<div class="g-note">卖家还未上传实物图，可先私聊要求补拍；72 小时内不补将自动下架</div>'
         : (g.images.length < 2 ? '<div class="g-note">卖家只传了一张，想看细节可以私聊要图。</div>' : "");
 
       shell(
@@ -1233,7 +1252,7 @@
         '<div class="gallery">' +
         imgbox(g.cover, "g-main", hasImgs ? [g.images[0]] : null) +
         (thumbs ? '<div class="g-thumbs">' + thumbs + "</div>" : "") +
-        "</div>" + gNote +
+        "</div>" + defects + gNote +
         "</div>" +
         '<div class="d-info">' + banner +
         '<div class="d-title">' + esc(g.title) + "</div>" +
@@ -1254,6 +1273,34 @@
         "</div></div>",
         { title: "商品详情", noTab: true, search: false, crumb: crumbBarHtml(g.cat, g.catName, g.title) });
 
+      if (hasImgs) {
+        var gallery = document.querySelector(".d-media");
+        var main = gallery.querySelector(".g-main");
+        var currentPhoto = 0;
+        main.tabIndex = 0; main.setAttribute("role", "button"); main.setAttribute("aria-label", "放大实拍并查看标注");
+        function inspect(index, selected) {
+          var url = g.images[index];
+          var marked = markers.filter(function (m) { return m.imageUrl === url; });
+          photoMarkers.open({ url: url, points: marked, index: Math.max(0, marked.indexOf(selected)) });
+        }
+        main.onclick = function () { inspect(currentPhoto); };
+        main.onkeydown = function (e) {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspect(currentPhoto); }
+        };
+        gallery.querySelectorAll("[data-thumb]").forEach(function (btn) {
+          btn.onclick = function () {
+            currentPhoto = Number(btn.dataset.thumb);
+            main.querySelector("img").src = g.images[currentPhoto];
+            gallery.querySelectorAll("[data-thumb]").forEach(function (b) { b.setAttribute("aria-pressed", b === btn); });
+          };
+        });
+        gallery.querySelectorAll("[data-check-mark]").forEach(function (btn) {
+          btn.onclick = function () {
+            var point = markers[Number(btn.dataset.checkMark)];
+            inspect(g.images.indexOf(point.imageUrl), point);
+          };
+        });
+      }
       var bar = document.createElement("div");
       bar.className = "actionbar";
       bar.innerHTML = actions;
@@ -1293,7 +1340,8 @@
       "T" + p(d.getHours()) + ":" + p(d.getMinutes());
   }
 
-  function openPay(goods, order) {
+  function openPay(goods, order, quote) {
+    if (document.querySelector(".pay-modal")) return;
     var mask = el('<div class="modal-mask"></div>');
     var method = null;      // 初始不预选：P19 要求「未选支付方式，确认支付不可点」
     var busy = false;
@@ -1316,10 +1364,13 @@
           return '<option value="' + esc(p) + '">' + esc(p) + "</option>";
         }).join("");
         return "<h3>确认面交信息</h3>" +
-          '<div class="m-sub">下单即锁定这件商品（Q06：一件商品同时只有一笔有效订单）</div>' +
-          '<div class="field" data-f="meet-place"><label for="pay-meet-place">面交地点（仅限校内公共地点，BR04）</label>' +
+          '<div class="pay-agreed"><b>' + esc(goods.title) + '</b><div>' +
+          (quote ? '议定价 <strong>' + money2(quote.price) + '</strong> <s>挂牌 ' + money2(goods.price) + '</s>'
+            : '商品价格 <strong>' + money2(goods.price) + '</strong>') + '</div></div>' +
+          '<div class="m-sub">下单后商品将为你预留 30 分钟，请按时完成模拟支付。</div>' +
+          '<div class="field" data-f="meet-place"><label for="pay-meet-place">面交地点（仅限校内公共地点）</label>' +
           '<select id="pay-meet-place">' + placeOpts + "</select><div class=\"emsg\"></div></div>" +
-          '<div class="field" data-f="meet-time"><label for="pay-meet-time">约定面交时间（超过该时间 24 小时双方均未确认将自动取消，BR10）</label>' +
+          '<div class="field" data-f="meet-time"><label for="pay-meet-time">约定面交时间（超过该时间 24 小时双方均未确认将自动取消）</label>' +
           '<input id="pay-meet-time" type="datetime-local" value="' + defaultMeetTime() + '"><div class="emsg"></div></div>' +
           '<button class="btn fill" style="width:100%" data-go="create">生成订单并去支付</button>' +
           '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">取消</button></div>';
@@ -1339,12 +1390,12 @@
       }).join("");
       return "<h3>模拟收银台</h3>" + orderSummary() +
         '<div class="m-sub">应付金额 <b class="price" style="font-size:18px">' + money(order.amountText) +
-        '</b> · <span class="sim-tag">模拟</span>（不发生真实扣款，BR14）</div>' +
+        '</b> · <span class="sim-tag">模拟</span>（不发生真实扣款）</div>' +
         '<div class="pay-opts">' + opts + "</div>" +
         '<div class="pay-note">支付后资金进入平台托管（模拟），买卖双方都确认后才会结算给卖家；在此之前取消会原路退回（模拟退款）。</div>' +
         '<div class="pay-disc">本平台为课程演示环境，不接入任何真实支付通道。</div>' +
         '<button class="btn fill" style="width:100%;margin-top:8px" data-go="pay"' + (method ? "" : " disabled") + ">确认支付</button>" +
-        '<div style="text-align:center;margin-top:12px"><a href="javascript:;" data-go="pay-fail">模拟支付失败（演示用，Q09）</a></div>' +
+        '<div style="text-align:center;margin-top:12px"><a href="javascript:;" data-go="pay-fail">演示一次支付失败</a></div>' +
         '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-x="close">暂不支付</button></div>';
     }
 
@@ -1357,7 +1408,7 @@
       if (r.order) order = r.order;
       render('<div class="pay-result"><div class="big">✅</div><div class="t">模拟支付成功</div>' +
         '<div class="s">' + esc(r.requestNo || order.id) + " · " + esc(ml) + " · " + money(order.amountText) +
-        " 已托管（模拟）<br>面交双方确认后才会划转给卖家（BR15）</div></div>" +
+        " 已托管（模拟）<br>面交双方确认后才会划转给卖家</div></div>" +
         '<button class="btn fill" style="width:100%;margin-top:16px" data-go="close">回到订单详情</button>');
     }
     function bad(r) {
@@ -1391,7 +1442,7 @@
       }
       busy = true;
       paying("正在生成订单…");
-      api.orders.create(goods.id, place, meetAt).then(function (o) {
+      api.orders.create(goods.id, place, meetAt, quote ? quote.id : undefined).then(function (o) {
         order = o;
         busy = false;
         render(body());
@@ -1412,6 +1463,7 @@
       paying(forceFail ? "演示失败通道…" : "正在支付…");
       // P19：模拟支付中约 1.5s，期间按钮置灰/不可再点，防止重复提交
       setTimeout(function () {
+        if (!mask.isConnected) return;
         api.orders.pay(order.id, chosen).then(function (r) {
           busy = false;
           ok(r);
@@ -1475,7 +1527,7 @@
       "</button>" +
       '<div class="pub-ht"><h1>' + esc(title) + "</h1>" +
         "<p>" + esc(sub) + "</p></div>" +
-      (narrow ? "" : '<span class="ph-note">填一半也不会丢' +
+      (narrow ? "" : '<span class="ph-note">' + (ui.editId ? "修改需保存后生效" : "草稿保存在本机") +
         (ui.editId ? "" : ' · <button class="tb-btn" data-act="clear-draft" style="padding:0 4px">清空草稿</button>') +
         "</span>") +
     "</div>";
@@ -1484,24 +1536,27 @@
   /* 发布页草稿：切分类、换标签、切模式都会整页重绘，
      输入必须先落到 ui.pubDraft，否则「填了一半换个标签」就白填了。
      2026-12-28：同时写 localStorage（草稿箱），关掉页面再回来也能接着填；
-     图片不上传草稿，只存文字字段。 */
-  var PUB_DRAFT_KEY = "tcj_pub_draft_v1";
+     草稿保留表单、已上传图片的站内地址和标注。编辑已有商品时不覆盖新发布草稿。 */
+  function draftKey() { return "tcj_pub_draft_v2:" + (S.me ? S.me.id : "guest") + ":" + ui.pubMode; }
 
   function loadPubDraft() {
-    try { return JSON.parse(localStorage.getItem(PUB_DRAFT_KEY) || "null"); } catch (e) { return null; }
+    try { return JSON.parse(localStorage.getItem(draftKey()) || "null"); } catch (e) { return null; }
   }
 
   function savePubDraft() {
     if (!ui.pubDraft || ui.editId) return;
     try {
-      localStorage.setItem(PUB_DRAFT_KEY, JSON.stringify({
-        mode: ui.pubMode, draft: ui.pubDraft, savedAt: Date.now()
+      localStorage.setItem(draftKey(), JSON.stringify({
+        mode: ui.pubMode, draft: ui.pubDraft, savedAt: Date.now(),
+        listing: ui.pubMode === "sell" ? {
+          cat: ui.pubCat, tag: ui.pubTag, images: ui.pubImages, markers: ui.pubMarkers
+        } : null
       }));
     } catch (e) { /* 隐私模式或配额满：草稿箱降级为仅内存草稿，不影响发布 */ }
   }
 
   function clearPubDraft() {
-    try { localStorage.removeItem(PUB_DRAFT_KEY); } catch (e) {}
+    try { localStorage.removeItem(draftKey()); } catch (e) {}
   }
 
   function ensureDraft(edit) {
@@ -1513,13 +1568,34 @@
       d.desc = edit.description || "";
       (edit.spec || []).forEach(function (sp) { d.fields[sp.key] = sp.value; });
     } else {
-      var saved = loadPubDraft();
-      if (saved && saved.mode === ui.pubMode && saved.draft) {
-        d = saved.draft;
-        if (!d.fields) d.fields = {};
-        if (d.title || d.desc || d.price || d.pmin || d.pmax) toast("已恢复上次未发布的草稿");
+      if (ui.pubMode === "sell") { ui.pubImages = [null, null, null]; ui.pubMarkers = []; }
+      if (ui.pubMode === "want" && ui.pendingWant) {
+        var want = ui.pendingWant;
+        d.title = want.title && want.title.length < 4 ? "求购：" + want.title : want.title;
+        d.pmin = want.range.min == null ? "" : String(want.range.min);
+        d.pmax = want.range.max == null ? "" : String(want.range.max);
+        ui.pendingWant = null;
+      } else {
+        var saved = loadPubDraft();
+        if (saved && saved.mode === ui.pubMode && saved.draft) {
+          d = saved.draft;
+          if (!d.fields) d.fields = {};
+          if (ui.pubMode === "sell" && saved.listing) {
+            var listing = saved.listing;
+            if (Array.isArray(listing.images)) {
+              ui.pubImages = [0, 1, 2].map(function (i) {
+                var url = listing.images[i];
+                return typeof url === "string" && /^\/uploads\/g\/[A-Za-z0-9_-]+\.(?:png|jpe?g|webp|gif)$/.test(url) ? url : null;
+              });
+            }
+            ui.pubMarkers = Array.isArray(listing.markers) ? listing.markers.filter(function (m) {
+              return m && m.imageUrl && ui.pubImages.includes(m.imageUrl) && typeof m.note === "string" &&
+                Number.isInteger(m.x) && Number.isInteger(m.y);
+            }) : [];
+          }
+          if (d.title || d.desc || d.price || d.pmin || d.pmax || (ui.pubMode === "sell" && ui.pubImages.some(Boolean))) toast("已恢复上次未发布的草稿");
+        }
       }
-      ui.pubImages = [null, null, null];   // 新发布：图和字一起从空白开始
     }
     ui.pubDraft = d;
     return d;
@@ -1563,6 +1639,31 @@
     }
   }
 
+  // 主动查价只请求匿名统计。切换分类会重建节点，旧响应不能写入新表单。
+  function showPriceReference(button) {
+    var output = document.getElementById("price-reference");
+    var category = ui.pubCat, tag = ui.pubTag;
+    if (!output || !tag) return;
+    button.disabled = true;
+    output.textContent = "正在查询近 30 天的成交…";
+    api.market({ days: 30 }).then(function (report) {
+      if (!output.isConnected) return;
+      var ref = report.references.find(function (r) {
+        return r.categoryId === category && r.tag === tag;
+      });
+      output.textContent = "「" + tag + "」近 30 天有 " + (ref ? ref.samples : 0) + " 笔付费成交。";
+      if (!ref || ref.median == null) {
+        output.append("满 3 笔后显示中位价。");
+      } else {
+        var value = document.createElement("strong");
+        value.textContent = "中位价 ¥" + Number(ref.median).toFixed(2);
+        output.append(value, "，请结合版本和成色定价。");
+      }
+    }).catch(function () {
+      output.textContent = "暂时查不到成交价，可以重试或自行定价。";
+    }).finally(function () { button.disabled = false; });
+  }
+
   function viewPublish() {
     if (!S.me) { nav("#/publish"); return; }
 
@@ -1578,6 +1679,7 @@
         ui.pubMode = "sell";
         ui.pubCat = d.card.cat;
         ui.pubTag = d.card.tag;
+        ui.pubMarkers = d.markers || [];
         ui.pubImages = (d.card.images || []).slice(0, 3);
         while (ui.pubImages.length < 3) ui.pubImages.push(null);
         viewPublish();
@@ -1593,6 +1695,13 @@
       return;
     }
 
+    if (!ui.pubDraft && !ui.editId && ui.pubMode === "sell") {
+      var saved = loadPubDraft();
+      if (saved && saved.listing && S.categories.some(function (cat) { return cat.id === saved.listing.cat; })) {
+        ui.pubCat = saved.listing.cat;
+        ui.pubTag = saved.listing.tag;
+      }
+    }
     var c = curCat();
     if (c.tags.indexOf(ui.pubTag) < 0) ui.pubTag = c.tags[0] || "";
 
@@ -1604,7 +1713,7 @@
           '<div class="pub-gate">' +
             '<span class="pg-ic">!</span>' +
             "<div><h2>先过学生认证再发布</h2>" +
-            "<p>未认证不能发布商品与私聊（BR01）。只需学号，认证失败也不影响继续浏览。</p></div>" +
+            "<p>未认证不能发布商品与私聊。只需学号，认证失败也不影响继续浏览。</p></div>" +
           "</div>" +
           '<div class="form-wrap">' +
             '<div class="field"><label for="vf-no">学号（8—12 位数字）</label>' +
@@ -1668,20 +1777,23 @@
       ? '<section class="pub-sec">' + secHead(stepPrice, "定个价", "写 0 就是送") +
         '<div class="field" data-f="price"><label for="f-price">价格</label>' +
           '<div class="pub-price"><span class="cur">¥</span>' +
-            '<input id="f-price" type="number" min="0" step="1" inputmode="decimal" value="' + esc(draft.price) + '" placeholder="0">' +
+            '<input id="f-price" type="number" min="0" max="99999999.99" step="0.01" inputmode="decimal" value="' + esc(draft.price) + '" placeholder="0">' +
             '<span class="unit">元</span></div>' +
           '<div class="emsg"></div>' +
-          '<div class="hint">0 元表示免费赠送；成交后当面收款，平台不经手资金（Q01）。</div>' +
+          '<div class="hint">0 元表示免费赠送。付款和结算均为模拟操作。</div>' +
+        '</div><div class="pub-reference">' +
+          '<button type="button" class="btn ghost sm" data-act="price-reference" aria-controls="price-reference">查同类成交价</button>' +
+          '<span id="price-reference" role="status">按「' + esc(ui.pubTag) + '」近 30 天的付费成交统计</span>' +
         "</div></section>"
       : '<section class="pub-sec">' + secHead(stepPrice, "期望价位", "可只填一边") +
         '<div class="field" data-f="price"><label>多少钱能接受</label>' +
           '<div class="pub-range">' +
-            '<input id="f-pmin" type="number" min="0" inputmode="decimal" value="' + esc(draft.pmin) + '" placeholder="最低">' +
+            '<input id="f-pmin" type="number" min="0" step="0.01" aria-label="最低预算" inputmode="decimal" value="' + esc(draft.pmin) + '" placeholder="最低">' +
             '<span class="dash">—</span>' +
-            '<input id="f-pmax" type="number" min="0" inputmode="decimal" value="' + esc(draft.pmax) + '" placeholder="最高">' +
+            '<input id="f-pmax" type="number" min="0" step="0.01" aria-label="最高预算" inputmode="decimal" value="' + esc(draft.pmax) + '" placeholder="最高">' +
           "</div>" +
           '<div class="emsg"></div>' +
-          '<div class="hint">求购不会自动匹配（Q05）：有货的同学看到后会来聊天里出价。</div>' +
+          '<div class="hint">两边留空表示面议，最高填 0 表示只接受赠送。</div>' +
         "</div></section>";
 
     var photoBlock = isSell
@@ -1689,7 +1801,7 @@
         '<div class="field">' +
           '<div class="photos pub-photos">' + pubSlotsHtml() + "</div>" +
           '<input type="file" id="pub-file" accept="image/jpeg,image/png,image/webp" hidden>' +
-          '<div class="hint">支持 JPG / PNG / WebP，单张 ≤5MB。不传也能发，但会进「待补图」，72 小时内必须补（BR07）。</div>' +
+          '<div class="hint">支持 JPG / PNG / WebP，单张 ≤5MB。不传也能发，但会进「待补图」，72 小时内必须补。</div>' +
         "</div></section>"
       : "";
 
@@ -1704,15 +1816,17 @@
           '<input id="f-title" maxlength="40" value="' + esc(draft.title) + '" placeholder="' +
             (isSell ? "例：iPad 第 9 代 64G 深空灰（4—40 字）" : "例：求一本《数据结构》严蔚敏版（4—40 字）") +
           '"><div class="emsg"></div></div>' +
+        (isSell && !edit ? '<div class="seller-needs"><button class="btn ghost sm" data-act="seller-needs">看看本校区谁在求购</button>' +
+          '<div id="seller-needs-output" aria-live="polite"></div></div>' : "") +
       "</section>";
 
     var descBlock =
       '<section class="pub-sec">' + secHead(stepDesc, "补充说明",
-        isSell ? "成色、瑕疵、面交地点" : "补充你想说清的") +
+        isSell ? "成色、瑕疵、面交地点" : "选填，发布后公开可见") +
         (isSell ? '<div class="pub-2col">' + fields + "</div>" : "") +
         '<div class="field" data-f="desc"><label for="f-desc">描述</label>' +
           '<textarea id="f-desc" maxlength="200" placeholder="' +
-            (isSell ? "成色、瑕疵、面交地点……（5—200 字）" : "要哪个版本、什么时候要、能接受什么成色……（5—200 字）") + '">' +
+            (isSell ? "成色、瑕疵、面交地点……（5—200 字）" : "可补充版本、尺寸或成色，请勿填写联系方式（最多 200 字）") + '">' +
           esc(draft.desc) + '</textarea><div class="emsg"></div></div>' +
       "</section>";
 
@@ -1724,7 +1838,7 @@
       '<div class="pub-submit">' +
         '<button class="btn fill pub-go" data-act="pub-submit">' +
         (edit ? "保存修改" : (isSell ? "发布商品" : "发布求购")) + "</button>" +
-        '<p class="pub-fine">提交即代表同意《校园交易公约》：仅校内面交（BR04）</p>' +
+        '<p class="pub-fine">提交即代表同意《校园交易公约》：仅校内面交</p>' +
       "</div>";
 
     var cover = (ui.pubImages || [])[0];
@@ -1756,10 +1870,10 @@
             (isSell
               ? "<li><i>1</i>实拍、光线正常，成交快得多</li>" +
                 "<li><i>2</i>不传图会进「待补图」，72 小时内必须补</li>" +
-                "<li><i>3</i>只做校内面交，别留校外地址（BR04）</li>"
+                "<li><i>3</i>只做校内面交，别留校外地址</li>"
               : "<li><i>1</i>写清书名、版本、第几版，别人才知道你说的是哪一本</li>" +
                 "<li><i>2</i>价位写区间比写死一个数更容易被响应</li>" +
-                "<li><i>3</i>只做校内面交，别留校外地址（BR04）</li>") +
+                "<li><i>3</i>只做校内面交，别留校外地址</li>") +
           "</ul>" +
         "</div>" +
       "</aside>";
@@ -1770,7 +1884,7 @@
             edit ? "编辑商品" : (isSell ? "发布闲置" : "发布求购"),
             edit ? "改完点保存。分类不可改，要换分类请下架重发。"
                  : (isSell ? "四段填完就能挂上去：先图后价，别人才看得懂。"
-                           : "说清要什么、能出多少钱，有货的同学会来聊。"),
+                           : "核对品名、规格和预算。点击发布后，标题、价位和说明将公开显示在求购广场。"),
             edit ? "#/me" : parentOf("#/publish"), false) +
         (edit ? "" :
           '<div class="pub-modes">' +
@@ -1800,8 +1914,11 @@
   function pubSlotHtml(i) {
     var url = ui.pubImages[i] || "";
     if (url) {
+      var count = ui.pubMarkers.filter(function (p) { return p.imageUrl === url; }).length;
       return '<div class="pslot has-img" data-slot="' + i + '">' +
         '<img src="' + esc(url) + '" alt="已选商品图">' +
+        '<button type="button" class="mark-photo" data-mark-photo="' + i + '">' +
+          (count ? count + ' 处瑕疵 · 编辑' : '标注瑕疵') + '</button>' +
         '<button class="ps-del" data-pub-del="' + i + '" aria-label="移除这张图">×</button></div>';
     }
     return '<div class="pslot' + (ui.pubUploading === i ? " uploading" : "") + '" data-slot="' + i + '">' +
@@ -1847,6 +1964,9 @@
   }
 
   function submitPublish() {
+    if (ui.pubUploading != null) { toast("请等图片上传完成"); return; }
+    var currentSubmit = document.querySelector('[data-act="pub-submit"]');
+    if (!currentSubmit || currentSubmit.disabled) return;
     var titleBox = document.querySelector('[data-f="title"]');
     var priceBox = document.querySelector('[data-f="price"]');
     var descBox = document.querySelector('[data-f="desc"]');
@@ -1868,15 +1988,19 @@
     if (title.length < 4 || title.length > 40) {
       mark(titleBox, title.length ? "标题需要 4—40 个字（当前 " + title.length + " 个），请补全关键信息" : "标题不能为空");
     }
-    if (desc.length < 5 || desc.length > 200) {
+    if (ui.pubMode === "sell" && (desc.length < 5 || desc.length > 200)) {
       mark(descBox, desc.length ? "描述需要 5—200 个字（当前 " + desc.length + " 个）" : "请写一句商品描述");
+    } else if (desc.length > 200) {
+      mark(descBox, "求购说明最多 200 个字");
     }
 
     if (ui.pubMode === "sell") {
       var raw = document.getElementById("f-price").value;
       var p = Number(raw);
       if (raw === "" || !isFinite(p) || p < 0) {
-        mark(priceBox, "价格不能是负数（0 元表示免费赠送）");
+        mark(priceBox, raw === "" ? "请填写商品价格" : "价格不能是负数（0 元表示免费赠送）");
+      } else if (!document.getElementById("f-price").validity.valid) {
+        mark(priceBox, "商品价格最多 8 位整数、2 位小数");
       }
     } else {
       var a = document.getElementById("f-pmin").value, b = document.getElementById("f-pmax").value;
@@ -1884,6 +2008,8 @@
       if (lo !== null && hi !== null && lo > hi) mark(priceBox, "期望区间不成立：最低价不能高于最高价");
       else if (lo !== null && lo < 0) mark(priceBox, "期望价不能是负数");
       else if (hi !== null && hi < 0) mark(priceBox, "期望价不能是负数");
+      else if (!document.getElementById("f-pmin").validity.valid || !document.getElementById("f-pmax").validity.valid ||
+               lo >= 100000000 || hi >= 100000000) mark(priceBox, "期望价最多 8 位整数、2 位小数");
     }
 
     if (bad) {
@@ -1903,14 +2029,18 @@
         price: Number(document.getElementById("f-price").value),
         description: desc,
         images: (ui.pubImages || []).filter(Boolean),
+        markers: ui.pubMarkers.filter(function (m) { return ui.pubImages.includes(m.imageUrl); }),
         fields: fields
       };
       // 编辑不带 cat：分类不可改，后端也不接受这个字段
+      currentSubmit.disabled = true;
       var save = ui.editId
         ? api.goods.update(ui.editId, payload)
         : api.goods.publish(Object.assign({ cat: ui.pubCat, cover: null }, payload));
 
       save.then(function (d) {
+        if (!currentSubmit.isConnected) return;
+        S.cateCounts = S.v1stats = null;
         if (ui.editId) {
           var editedId = ui.editId;
           ui.editId = null; ui.editData = null; ui.pubImages = []; ui.pubDraft = null;
@@ -1924,13 +2054,15 @@
           ? "已提交审核（" + (d.card.auditNote || "命中风控规则") + "），通过后才会展示"
           : (pst === "needPhoto" ? "发布成功：" + d.card.title + "（待补图，72 小时内补）"
             : "发布成功：" + d.card.title + "，已进入首页商品流"));
-        ui.pubImages = [null, null, null];
+        ui.pubImages = [null, null, null]; ui.pubMarkers = [];
         ui.pubDraft = null;                  // 发布完成，下一件从空白开始
         clearPubDraft();
         S.cateCounts = null;                 // 分类页的「在卖几件」得重算
         ui.from = "#/home";
         replaceHash("#/goods/" + d.card.id);
       }).catch(function (e) {
+        currentSubmit.disabled = false;
+        if (!currentSubmit.isConnected) return;
         // 服务端校验失败时 data 是 {字段: 提示}，点名到字段（与前端校验同一套话术）
         if (e.status === 400 && e.data && typeof e.data === "object") {
           if (e.data.title) mark(titleBox, e.data.title);
@@ -1939,19 +2071,30 @@
         } else fail(e, ui.editId ? "保存失败" : "发布失败");
       });
     } else {
-      var pmin = document.getElementById("f-pmin").value;
-      var pmax = document.getElementById("f-pmax").value;
+      var submit = document.querySelector('[data-act="pub-submit"]');
+      submit.disabled = true;
       api.publishWant({
         title: title,
-        rangeMin: pmin === "" ? null : Number(pmin),
-        rangeMax: pmax === "" ? null : Number(pmax)
+        description: desc || null,
+        rangeMin: lo,
+        rangeMax: hi
       }).then(function (w) {
         toast("求购已发布到求购广场：" + w.title);
+        S.cateCounts = S.v1stats = null;
+        if (!submit.isConnected) return;
         ui.pubDraft = null;
+        ui.wantFilter = "mine";
+        ui.wantGroup = "";
+        ui.wantSort = "latest";
         clearPubDraft();
         replaceHash("#/wants");
       }).catch(function (e) {
+        submit.disabled = false;
         if (e.status === 400 && e.data && e.data.title) mark(titleBox, e.data.title);
+        else if (e.status === 400 && e.data && e.data.description) mark(descBox, e.data.description);
+        else if (e.status === 400 && e.data && (e.data.range || e.data.rangeMin || e.data.rangeMax)) {
+          mark(priceBox, e.data.range || e.data.rangeMin || e.data.rangeMax);
+        }
         else fail(e, "发布求购失败");
       });
     }
@@ -1993,6 +2136,7 @@
   /* ---------- P10 消息页：会话列表 ---------- */
   function convRowHtml(x, active) {
     var topic = x.goodsId ? (x.goodsTitle || "商品已删除") : (x.wantTitle || "求购话题");
+    if (x.wantId) topic = x.wantId + " · " + topic;
     var last = x.lastText ? String(x.lastText) : "";
     if (x.lastType === "bargain") last = "【议价】" + last;
     return '<div class="conv' + (active ? " on" : "") + '" data-nav="#/chat/' + esc(x.id) + '">' +
@@ -2075,7 +2219,7 @@
             /* 通知正文里带订单号/商品号（O02、G08）时给出对应页面，没有号的就只读 */
             var mm = String(n.text || "").match(/(?:^|[^A-Za-z0-9])([OG]\d{2,})(?![A-Za-z0-9])/);
             var go = mm ? (mm[1].charAt(0) === "O" ? "#/order/" : "#/goods/") + mm[1] : "";
-            return '<div class="row notice-row' + (n.read ? "" : " unread") + (go ? " linkable" : "") + '"' +
+            return '<div class="list-entry notice-row' + (n.read ? "" : " unread") + (go ? " linkable" : "") + '"' +
               (go ? ' data-nav="' + go + '" role="link" tabindex="0"' : "") + '>' +
               '<div class="body"><div class="t" style="font-weight:' + (n.read ? 400 : 600) + '">' +
               esc(n.text) + "</div>" +
@@ -2098,13 +2242,13 @@
     if (convId) ui.chatId = convId;
     shell(blockLoading("正在打开会话…"), { noTab: true, noTop: true, raw: true, search: false });
 
-    var pre = chatCache.list.length ? Promise.resolve(chatCache.list) : api.conversations.list();
+    var target = convId || ui.chatId;
+    var cached = chatCache.list.some(function (c) { return c.id === target; });
+    var pre = cached ? Promise.resolve(chatCache.list) : api.conversations.list();
     pre.then(function (list) {
       if (token !== renderToken) return;
       if (list) chatCache.list = list || [];
-      var want = convId || ui.chatId;
-      var sel = want ? chatCache.list.filter(function (c) { return c.id === want; })[0] : null;
-      if (!sel && !want) sel = chatCache.list[0];   // 没指定会话（直接进 #/chat）→ 退回第一个
+      var sel = target ? chatCache.list.find(function (c) { return c.id === target; }) : chatCache.list[0];
       if (!sel) {
         /* 可能从旧链接进来或会话已被删；给一条明确的出路，不要白屏 */
         shell(blockEmpty("💬", "找不到这个会话", "它可能已经不在你的消息列表里了",
@@ -2113,7 +2257,7 @@
         return;
       }
       ui.chatId = sel.id;
-      renderChat(sel, null);
+      // 消息加载完再挂输入框，避免第二次渲染清掉用户刚输入的首条回应。
       return loadMessages(sel.id, token);
     }).catch(function (e) {
       if (token !== renderToken) return;
@@ -2139,23 +2283,41 @@
 
   function bargainMsgHtml(m, head, sel) {
     var me = m.mine;
-    var st = m.state === "pending" ? '<span class="tag warn">等对方处理 · 第 ' + m.round + " 轮</span>"
-      : m.state === "accepted" ? '<span class="tag ok">已成交 · 第 ' + m.round + " 轮</span>"
-      : '<span class="tag neutral">未达成 · 第 ' + m.round + " 轮</span>";
-    /* 议价不自动成交（Q06）：达成合意后仍要回到商品页下单，这里给出那条路 */
-    var acts = (m.state === "pending" && !me && sel.goodsId)
-      ? '<div class="bc-acts"><button class="btn sm fill" data-bargain-order="' + esc(m.id) + '" data-gid="' +
-        esc(sel.goodsId) + '">按 ' + money2(m.price) + " 去下单</button></div>"
-      : "";
+    var o = m.offer;
+    var buyer = o && S.me && o.buyerId === S.me.id;
+    var bySeller = o && o.sellerId === m.fromId;
+    var status = "参考报价";
+    var acts = "";
+    var note = sel.goodsId ? "这条历史议价没有锁定成交价格。" : "未关联实物，报价仅供协商，不占用商品。";
+    if (o) {
+      var link = '<button class="offer-item" data-nav="#/goods/' + esc(o.goodsId) + '">查看实物 · ' + esc(o.goodsTitle) + ' ↗</button>';
+      note = link;
+      if (o.orderId) {
+        status = "已下单";
+        acts = '<button class="btn sm ghost" data-nav="#/order/' + esc(o.orderId) + '">查看订单 ' + esc(o.orderId) + '</button>';
+      } else if (!o.usable) {
+        status = m.state === "rejected" ? "已被新报价替代" : "已失效";
+      } else {
+        var ready = bySeller || m.state === "accepted";
+        status = ready ? "待买家下单" : "待卖家同意";
+        note += '<span>有效至 ' + esc(o.expiresAt.replace("T", " ").slice(0, 16)) + ' · 下单前不留货</span>';
+        if (ready && buyer) {
+          acts = '<button class="btn sm fill" data-bargain-order="' + esc(m.id) + '">按 ' + money2(m.price) + ' 下单</button>';
+        } else if (!ready && !buyer) {
+          acts = '<button class="btn sm fill" data-accept-offer="' + esc(m.id) + '">同意此价</button>';
+        }
+      }
+    }
     return '<div class="mrow' + (me ? " me" : "") + '">' +
       (me ? "" : avatarHtml(head && head.peerName, head && head.peerId, "sm")) +
       '<div class="mcol" style="max-width:84%"><div class="bargain-card">' +
-        '<div class="bc-head">' + ICONS.chat +
-        esc(me ? S.me.nickname : (head ? head.peerName : "")) + " 发起议价 " + st + "</div>" +
-        '<div class="bc-price price">' + money2(m.price) + "</div>" +
-        '<div class="bc-text">' + esc(m.text) + "</div>" +
-        '<div class="bc-note">议价 3 轮上限（BR13）：达成后按此价下单，不会自动成交（Q06）。</div>' +
-        acts + "</div></div></div>";
+        '<div class="bc-head">' + ICONS.chat + (sel.goodsId ? (me ? "我的议价" : "对方议价") :
+          (me ? "我的报价" : "对方报价")) + '<span class="tag neutral">第 ' + m.round + ' 轮</span></div>' +
+        '<div class="bc-price price">' + money2(m.price) + '</div>' +
+        '<b class="offer-state">' + status + '</b>' +
+        (sel.goodsId ? '<div class="bc-text">' + esc(m.text) + '</div>' : '') +
+        '<div class="bc-note">' + note + '</div>' + (acts ? '<div class="bc-acts">' + acts + '</div>' : '') +
+      '</div></div></div>';
   }
 
   function chatBodyHtml(messages, head, sel) {
@@ -2175,32 +2337,36 @@
   }
 
   /** 顶部「关于哪件东西」的常驻上下文条 —— 随时知道在聊什么，也能直接去下单 */
-  function chatCtxHtml(sel) {
+  function chatCtxHtml(sel, want) {
     if (!sel.goodsId) {
+      var info = want ? esc(sel.wantId) + ' · ' + esc(want.rangeText) +
+        ' · <span id="chat-want-state">' + (want.open ? "进行中" : "已关闭，原聊天可继续") + '</span>' : "求购话题";
       return sel.wantTitle
         ? '<div class="chat-ctx"><span class="ctx-ico">🧾</span>' +
-          '<div class="ctx-txt"><b>' + esc(sel.wantTitle) + "</b><span>求购话题 · 不限品类</span></div></div>"
+          '<div class="ctx-txt"><b>' + esc(sel.wantTitle) + '</b><span>' + info + '</span>' +
+          (want && want.description ? '<details><summary>求购说明</summary>' + esc(want.description) + '</details>' : '') +
+          '</div></div>'
         : "";
     }
     var ico = (sel.goodsCover && PH[sel.goodsCover]) ? PH[sel.goodsCover] : "📦";
     return '<div class="chat-ctx"><span class="ctx-ico">' + ico + "</span>" +
       '<div class="ctx-txt"><b>' + esc(sel.goodsTitle || "商品") + "</b>" +
-      "<span>正在聊这件 · 校内面交（BR04）</span></div>" +
+      "<span>正在聊这件 · 校内面交</span></div>" +
       (sel.goodsPrice != null ? '<span class="ctx-price">' + money2(sel.goodsPrice) + "</span>" : "") +
       '<button class="btn fill sm" data-nav="#/goods/' + esc(sel.goodsId) + '">看商品</button></div>';
   }
 
   function chatDockHtml(sel, used, limit, verified) {
     var hasGoods = !!sel.goodsId;
-    var risk = verified ? "只在校内公共地点面交，不要先转账（BR04）"
+    var risk = verified ? "只在校内公共地点面交，不要先转账（公约 BR04）"
       : "对方尚未完成学生认证，注意交易风险";
     return '<div class="chat-dock">' +
       '<div class="chat-foot">' +
-      (hasGoods
+      (hasGoods || sel.wantId
         ? '<span class="rounds">议价 ' + used + "/" + limit + "</span>" +
           '<button class="btn ghost sm" data-act="open-bargain"' +
           (used >= limit ? " disabled" : "") + ">" +
-          (used >= limit ? "已用满 " + limit + " 轮" : "出价议价") + "</button>"
+          (used >= limit ? "已用满 " + limit + " 轮" : hasGoods ? "出价议价" : "求购报价") + "</button>"
         : '<span class="rounds">自由话题</span>') +
       '<span class="hint">' + esc(risk) + "</span></div>" +
       '<div class="emoji-row" id="emoji-row" hidden>' +
@@ -2244,7 +2410,7 @@
             "</span></div></div>" +
           (pid ? '<button class="ct-home" data-nav="#/seller/' + esc(pid) + '">主页 ›</button>' : "") +
         "</div>" +
-        chatCtxHtml(sel) +
+        chatCtxHtml(sel, page.want) +
         (!verified
           ? '<div class="chat-tip"><span>对方还没有完成学生认证，站内信请只用于约见面</span></div>'
           : "") +
@@ -2278,15 +2444,24 @@
   function syncChatMessages() {
     if (!ui.chatId || document.hidden) return;
     if (location.hash.indexOf("#/chat") !== 0) return;
-    api.conversations.messages(ui.chatId).then(function (page) {
-      if (location.hash.indexOf("#/chat") !== 0 || !ui.chatId) return;
+    var convId = ui.chatId;
+    api.conversations.messages(convId).then(function (page) {
+      if (location.hash.indexOf("#/chat") !== 0 || ui.chatId !== convId) return;
+      var state = document.getElementById("chat-want-state");
+      if (state && page.want) state.textContent = page.want.open ? "进行中" : "已关闭，原聊天可继续";
       var prev = chatCache.page;
       var prevLast = prev && prev.messages && prev.messages.length
         ? prev.messages[prev.messages.length - 1].id : null;
       var nowLast = page.messages && page.messages.length
         ? page.messages[page.messages.length - 1].id : null;
       chatCache.page = page;
-      if (prevLast === nowLast) return;   // 没有新消息就不动 DOM（不打断正在输入/翻记录）
+      // 同一条报价的状态可独立变化，不能只比较最后一条消息的编号。
+      function revisions(p) {
+        return p && p.messages.filter(function (x) { return x.offer; }).map(function (x) {
+          return [x.id, x.state, x.offer.usable, x.offer.orderId].join("/");
+        }).join("|");
+      }
+      if (prevLast === nowLast && revisions(prev) === revisions(page)) return;
 
       var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0] || {};
       var box = document.getElementById("chat-body");
@@ -2321,10 +2496,13 @@
 
   function loadMessages(convId, token) {
     return api.conversations.messages(convId).then(function (page) {
-      if (token !== renderToken) return;
+      if (token !== renderToken || ui.chatId !== convId) return;
+      var input = document.getElementById("chat-in");
+      var draft = input && input.value;
       chatCache.page = page;
       refreshBadges();
       renderChat(chatCache.list.filter(function (c) { return c.id === convId; })[0] || {}, page);
+      if (draft) document.getElementById("chat-in").value = draft;
     }).catch(function (e) {
       if (token !== renderToken) return;
       shell(blockError(e), { title: "私聊", noTab: true, search: false, back: "#/messages" });
@@ -2336,56 +2514,102 @@
     if (!input) return;
     var txt = (input.value || "").trim();
     if (!txt) return;
+    var button = document.querySelector("[data-chat-send]");
+    if (button.disabled) return;
+    button.disabled = true;
     var token = renderToken;
-    api.conversations.send(ui.chatId, txt).then(function () {
+    var convId = ui.chatId;
+    api.conversations.send(convId, txt).then(function () {
+      if (token !== renderToken || ui.chatId !== convId) return;
       var box = document.getElementById("chat-body");
       var stick = !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 90);
-      input.value = "";
-      return loadMessages(ui.chatId, token).then(function () {
+      if (input.value.trim() === txt) input.value = "";
+      return loadMessages(convId, token).then(function () {
+        if (token !== renderToken || ui.chatId !== convId) return;
         var el2 = document.getElementById("chat-in");
         if (el2) el2.focus();
         var b2 = document.getElementById("chat-body");
         /* 只有当用户本来就在底部时才自动滚到底，别把正在翻记录的人拽走 */
         if (b2 && stick) b2.scrollTop = b2.scrollHeight;
       });
-    }).catch(function (e) { fail(e, "发送失败"); });
+    }).catch(function (e) {
+      button.disabled = false;
+      if (token === renderToken && ui.chatId === convId) fail(e, "发送失败");
+    });
   }
 
   function openBargain() {
     var sel = chatCache.list.filter(function (c) { return c.id === ui.chatId; })[0];
     if (!sel) return;
-    var mask = el('<div class="modal-mask"></div>');
+    var token = renderToken;
+    var want = chatCache.page && chatCache.page.want;
+    var mask = el('<div class="modal-mask" data-closable="1" data-quote></div>');
     function render(msg) {
-      mask.innerHTML = '<div class="modal"><h3>出价议价</h3>' +
-        '<div class="m-sub">围绕「' + esc(sel.goodsTitle || "这件商品") + "」出价" +
-        (sel.goodsPrice != null ? "，挂牌 " + money2(sel.goodsPrice) : "") +
-        "。议价 3 轮上限（BR13），达成后按此价下单，不会自动成交（Q06）。</div>" +
-        '<div class="field" data-f="bp"><label>你的出价（元）</label>' +
-        '<input id="bg-price" type="number" min="0" placeholder="不能高于挂牌价"><div class="emsg"></div></div>' +
+      var subject = want ? '「' + esc(sel.wantTitle) + '」的期望价位为 ' + esc(want.rangeText) +
+        '。每人最多出价 3 轮，报价不会下单或占用商品。' : '围绕「' + esc(sel.goodsTitle || "这件商品") + '」出价' +
+        (sel.goodsPrice != null ? "，挂牌 " + money2(sel.goodsPrice) : "") + '。每人最多出价 3 轮，不会自动成交。';
+      mask.innerHTML = '<div class="modal"><h3>' + (want ? '求购报价' : '出价议价') + '</h3>' +
+        '<div class="m-sub">' + subject + '</div>' +
+        (want && want.open && !want.mine ?
+          '<div class="field"><label for="bg-goods">关联我的在售商品</label>' +
+          '<select id="bg-goods"><option value="">只聊价格，不关联商品</option></select>' +
+          '<div class="hint" id="bg-help">正在查找在售商品…</div></div>' : '') +
+        '<div class="field" data-f="bp"><label for="bg-price">你的出价（元）</label>' +
+        '<input id="bg-price" type="number" min="0" max="99999999.99" step="0.01" inputmode="decimal" placeholder="' +
+        (want ? '0 元表示赠送' : '不能高于挂牌价') + '"><div class="emsg"></div></div>' +
         (msg ? '<div class="err-detail">' + esc(msg) + "</div>" : "") +
         '<button class="btn fill" style="width:100%" data-bg-go>发出这轮出价</button>' +
         '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-bg-x>取消</button></div></div>';
     }
+    function loadListings(page) {
+      var select = mask.querySelector("#bg-goods");
+      if (!select) return;
+      var help = mask.querySelector("#bg-help");
+      api.me.goods({ status: "onSale", page: page, size: 40 }).then(function (list) {
+        if (!select.isConnected) return;
+        list.items.forEach(function (item) {
+          if (item.status !== "onSale") return;
+          var option = new Option(item.title + " · " + item.priceText, item.id);
+          option.dataset.price = String(item.price);
+          select.add(option);
+        });
+        help.textContent = select.options.length > 1 ? "关联后买家可以按本次报价下单，有效期 24 小时。" : "暂无在售商品。可先发布闲置，再回来关联。";
+        if (list.hasMore) loadListings(page + 1);
+      }).catch(function () { help.textContent = "暂时无法加载商品，仍可发送参考价。"; });
+      select.onchange = function () {
+        var item = select.selectedOptions[0];
+        var amount = mask.querySelector("#bg-price");
+        amount.value = item.dataset.price || "";
+        amount.max = item.dataset.price || "99999999.99";
+      };
+    }
     render("");
     document.body.appendChild(mask);
+    loadListings(1);
     mask.addEventListener("click", function (ev) {
       if (ev.target.closest("[data-bg-x]")) { mask.remove(); return; }
       if (ev.target.closest("[data-bg-go]")) {
-        var raw = document.getElementById("bg-price").value;
+        var field = mask.querySelector("#bg-price");
+        var raw = field.value;
         var p = Number(raw);
-        if (raw === "" || !isFinite(p) || p < 0) {
-          var b = document.querySelector('[data-f="bp"]');
+        if (raw === "" || !field.validity.valid) {
+          var b = mask.querySelector('[data-f="bp"]');
           b.classList.add("err");
-          b.querySelector(".emsg").textContent = "请填一个不小于 0 的出价";
+          b.querySelector(".emsg").textContent = field.validity.rangeOverflow ? "出价不能高于商品挂牌价" :
+            "请填写不小于 0 的出价，最多 8 位整数、2 位小数";
           return;
         }
-        api.conversations.bargain(ui.chatId, p).then(function () {
+        ev.target.closest("[data-bg-go]").disabled = true;
+        var attached = mask.querySelector("#bg-goods");
+        api.conversations.bargain(sel.id, p, (attached && attached.value) || undefined).then(function (message) {
           mask.remove();
-          toast("第 " + (chatCache.page ? chatCache.page.myBargainUsed + 1 : 1) + " 轮出价已发出");
-          loadMessages(ui.chatId, renderToken);
+          if (token !== renderToken || ui.chatId !== sel.id) return;
+          toast("第 " + message.round + " 轮出价已发出");
+          loadMessages(sel.id, token);
         }).catch(function (e) {
-          // 409 = 轮次用满或状态冲突；400 = 高于挂牌价。原因都原样说清楚
-          render(e.message);
+          mask.querySelector("[data-bg-go]").disabled = false;
+          mask.querySelector('[data-f="bp"]').classList.add("err");
+          mask.querySelector(".emsg").textContent = e.message || "发送失败，请稍后重试";
         });
       }
     });
@@ -2555,14 +2779,14 @@
       meBody(bar + '<div class="myg-list">' + shown.map(function (g) {
         var warn = g.status === "needPhoto"
           ? '<div class="mg-note danger">待补图：' +
-            (g.photoLeft == null ? "72 小时计时中" : "还剩 " + g.photoLeft + " 小时") + "，超时将自动下架（BR07）</div>"
+            (g.photoLeft == null ? "72 小时计时中" : "还剩 " + g.photoLeft + " 小时") + "，超时将自动下架</div>"
           : (g.status === "pendingReview"
             ? '<div class="mg-note danger">审核中：' + esc(g.auditNote || "等待管理员审核") + "，通过后才会展示在商品流中</div>"
             : (g.status === "offShelf" && g.auditNote
               ? '<div class="mg-note danger">下架/审核原因：' + esc(g.auditNote) +
                 '。修改后会重新提交审核，或点「重新提交审核」再送审。</div>'
               : (g.status === "soldOut"
-                ? '<div class="mg-note">已售出：不可重新上架（BR06），如需出售请重新发布</div>'
+                ? '<div class="mg-note">已售出：不可重新上架，如需出售请重新发布</div>'
                 : (g.offShelfAt ? '<div class="mg-note">曾下架：' + esc(g.offShelfAt) + "</div>" : ""))));
 
         /* 卖家操作：编辑 / 下架或重新上架 / 删除（有进行中订单时后端会 409，前端不藏按钮，让用户知道为什么不行） */
@@ -2950,7 +3174,7 @@
       '<div class="set-card">' +
       sw("message", "新消息", "有人给你发私聊或议价时提醒") +
       sw("order", "订单动态", "待付款、待面交、待收货等状态变化") +
-      sw("system", "系统通知", "认证结果、举报处置等站内通知") +
+      sw("system", "系统通知", "认证结果、举报处置及已订阅的到货提醒") +
       "</div>" +
       '<div class="set-note">开关已保存到账号，换设备登录仍然生效；站内提醒的实际推送范围以系统能力为准。</div></div>';
 
@@ -2962,7 +3186,7 @@
     var privacy =
       '<div class="set-group"><div class="set-gt">隐私</div><div class="set-card">' +
       '<div class="set-row"><div class="sr-main"><b>手机号可见范围</b>' +
-      "<span>偏好已保存到账号；任何选项都不影响订单达成后交易双方互看（BR12）</span></div></div>" +
+      "<span>偏好已保存到账号；任何选项都不影响订单达成后交易双方互看</span></div></div>" +
       '<div class="vis-opts">' + visOpts.map(function (o) {
         var on = s.phoneVisibility === o[0];
         return '<button class="vis-opt' + (on ? " on" : "") + '" data-vis="' + o[0] + '">' +
@@ -3016,7 +3240,7 @@
       ["各宿舍楼下门厅", "大件（桌子、小冰箱、自行车）优先在楼下交易，买家可以直接搬走。"],
       ["教学楼 A 区门厅", "课间顺路交易的首选；人流大，记得当面验货再付款。"],
       ["操场看台", "晚上人少时的备选点；不建议单独在偏僻角落交易。"],
-      ["规则提醒", "仅限校内公共地点当面交割，不邮寄、不跑腿（BR04）。交易前先确认对方学生认证状态。"]
+      ["规则提醒", "仅限校内公共地点当面交割，不邮寄、不跑腿。交易前先确认对方学生认证状态。"]
     ]);
   }
 
@@ -3041,10 +3265,11 @@
   function showPrivacy() {
     var paras = [
       ["一、我们收集什么", "为完成校园实名交易，同窗集会收集你的手机号、昵称、校区与学号认证信息；商品与订单信息用于撮合交易与售后处理。"],
-      ["二、手机号怎么展示", "手机号默认仅在订单进入「待面交」后向交易对方展示；其余场景只显示脱敏号码（如 138****0000）。无论你在设置里选择哪种可见范围，都不影响已达成订单的双方互看（BR12）。"],
+      ["二、手机号怎么展示", "手机号默认仅在订单进入「待面交」后向交易对方展示；其余场景只显示脱敏号码（如 138****0000）。无论你在设置里选择哪种可见范围，都不影响已达成订单的双方互看。"],
       ["三、学号与认证资料", "学号用于确认本校在读身份，认证通过后只读保存；其他同学只能看到「已认证」徽章，看不到完整学号。"],
-      ["四、本机偏好", "通知开关与手机号可见范围目前保存在你的浏览器本地（localStorage），不会上传服务端；清除浏览器数据后会回到默认值。"],
-      ["五、联系与申诉", "如对信息展示有异议，可通过问题反馈联系管理员；核实后我们会更正或删除相应信息。"]
+      ["四、找物与提醒", "「一句话找物」在本机识别用途和预算。主动搜索时会提交查询条件，确认发布后求购信息公开。到货提醒默认关闭，开启后按公开求购和同校区在售商品匹配，不使用私聊或浏览历史。可在我的求购中关闭。"],
+      ["五、本机记录与账号偏好", "浏览历史和未发布草稿保存在本机，可分别清空。上传图片时文件会先保存到服务器。通知开关和手机号可见范围随账号保存。"],
+      ["六、联系与申诉", "如对信息展示有异议，可通过问题反馈联系管理员；核实后我们会更正或删除相应信息。"]
     ];
     var mask = document.createElement("div");
     mask.className = "modal-mask";
@@ -3070,7 +3295,7 @@
         '<div class="t">已完成学生认证</div>' +
         '<div class="s">学号 ' + esc(u.studentNo || "—") +
         (u.grade || u.major ? "<br>" + esc((u.grade || "") + " " + (u.major || "")).trim() : "") +
-        "<br>认证后可以在站内发布商品与发起私聊（BR01）</div></div>" +
+        "<br>认证后可以在站内发布商品与发起私聊</div></div>" +
         '<button class="btn fill" style="width:100%;margin-top:10px" data-act="close-modal">知道了</button>'
       : '<h3>学生认证</h3>' +
         '<div class="m-sub">仅限本校在读学生。学号只用于核验身份，不会展示给其他同学。</div>' +
@@ -3259,8 +3484,7 @@
       btn.textContent = "注销中…";
       api.me.deleteAccount().then(function () {
         mask.remove();
-        S.me = null; S.meView = null; S.badges = { m: 0, n: 0 }; settingsView = null;
-        if (window.TCJ_WS) window.TCJ_WS.sync(false);
+        clearSessionState();
         toast("账号已注销");
         location.hash = "#/login";
         route();
@@ -3295,7 +3519,7 @@
       if (cancelled) {
         var refundNote = o.refunded
           ? "已模拟退款 " + money(o.amountText) + " 原路退回买家（模拟退款）"
-          : (o.paidAt ? "模拟退款处理中（BR15）" : "订单未支付，未产生资金变动");
+          : (o.paidAt ? "模拟退款处理中" : "订单未支付，未产生资金变动");
         var byNote = o.canceledBy === "buyer" ? "由买家取消"
           : (o.canceledBy === "seller" ? "由卖家取消"
             : (o.canceledBy === "system" ? "系统超时取消" : ""));
@@ -3317,7 +3541,7 @@
 
       var meetRule = "";
       if (o.status === "pendingMeet") {
-        meetRule = '<div class="meta">自动取消：超过约定面交时间 24 小时双方均未确认，将自动取消并模拟退款（BR10）</div>';
+        meetRule = '<div class="meta">自动取消：超过约定面交时间 24 小时双方均未确认，将自动取消并模拟退款</div>';
       } else if (o.status === "pendingReceive") {
         meetRule = '<div class="meta">待收货：' + esc(o.pendingHint || "已有一方确认，等待另一方确认") +
           (o.receiveDueAt ? "（最晚 " + esc(o.receiveDueAt) + " 自动完成并模拟放款）" : "") +
@@ -3353,29 +3577,29 @@
       var banner;
       if (o.refunded) {
         banner = '<div class="banner neutral"><span>·</span><span>订单已取消，模拟资金 ' + money(o.amountText) +
-          " 已原路退回买家（模拟退款，BR15）。</span></div>";
+          " 已原路退回买家（模拟退款）。</span></div>";
       } else if (o.settledAt) {
-        banner = '<div class="banner info"><span>·</span><span>双方已确认完成，托管资金已模拟放款给卖家（BR15）。</span></div>';
+        banner = '<div class="banner info"><span>·</span><span>双方已确认完成，托管资金已模拟放款给卖家。</span></div>';
       } else if (o.escrowed) {
-        banner = '<div class="banner info"><span>·</span><span>资金由平台托管（模拟），双方确认完成后才会结算给卖家（BR15）。</span></div>';
+        banner = '<div class="banner info"><span>·</span><span>资金由平台托管（模拟），双方确认完成后才会结算给卖家。</span></div>';
       } else {
-        banner = '<div class="banner info"><span>·</span><span>订单尚未支付，金额为模拟资金（BR14），不产生真实扣款。</span></div>';
+        banner = '<div class="banner info"><span>·</span><span>订单尚未支付，金额为模拟资金，不产生真实扣款。</span></div>';
       }
 
       var track = '<div class="sect">订单轨迹</div><div class="rows">' +
-        '<div class="row"><div class="body"><div class="t" style="font-weight:400">下单</div>' +
+        '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">下单</div>' +
         '<div class="meta">' + esc(o.createdAt) + " · " + (o.role === "buyer" ? "你买入" : "你卖出") + "</div></div></div>" +
-        (o.paidAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">模拟支付成功，资金已托管</div>' +
+        (o.paidAt ? '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">模拟支付成功，资金已托管</div>' +
           '<div class="meta">' + esc(o.paidAt) + (o.payMethodLabel ? " · " + esc(o.payMethodLabel) : "") +
           (o.payRequestNo ? " · 回执号 " + esc(o.payRequestNo) : "") + "</div></div></div>" : "") +
-        (o.refundedAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">订单取消，模拟资金原路退回买家</div>' +
+        (o.refundedAt ? '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">订单取消，模拟资金原路退回买家</div>' +
           '<div class="meta">' + esc(o.refundedAt) + " · 模拟退款 " + money(o.amountText) + "</div></div></div>" : "") +
-        '<div class="row"><div class="body"><div class="t" style="font-weight:400">买方确认：' +
+        '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">买方确认：' +
         (o.buyerOk ? "已确认" : "未确认") + " ｜ 卖方确认：" + (o.sellerOk ? "已确认" : "未确认") + "</div>" +
         '<div class="meta">单方确认不等于完成 —— 两边都确认才转为已完成</div></div></div>' +
-        (o.settledAt ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">双方确认完成，模拟放款给卖家</div>' +
-          '<div class="meta">' + esc(o.settledAt) + " · 模拟放款 " + money(o.amountText) + "（BR15）</div></div></div>" : "") +
-        (cancelled ? '<div class="row"><div class="body"><div class="t" style="font-weight:400">订单已取消</div>' +
+        (o.settledAt ? '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">双方确认完成，模拟放款给卖家</div>' +
+          '<div class="meta">' + esc(o.settledAt) + " · 模拟放款 " + money(o.amountText) + "</div></div></div>" : "") +
+        (cancelled ? '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">订单已取消</div>' +
           '<div class="meta">' + esc(o.cancelReason || "") + "</div></div></div>" : "") +
         "</div>";
 
@@ -3385,12 +3609,12 @@
               : p.status === "refunded" ? (p.refundedAt || p.createdAt)
               : p.status === "settled" ? (p.settledAt || p.createdAt)
               : (p.paidAt || p.createdAt);
-            return '<div class="row"><div class="body"><div class="t" style="font-weight:400">' +
+            return '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">' +
               esc(p.methodLabel || p.method) + " · " + money(p.amountText) + " · " + esc(p.statusLabel || p.status) + "</div>" +
               '<div class="meta">' + esc(at || "") + " · 回执号 " + esc(p.id) +
               (p.failReason ? " · 原因：" + esc(p.failReason) : "") + "</div></div></div>";
           }).join("")
-        : '<div class="row"><div class="body"><div class="meta">还没有支付记录 —— 待付款订单点「去支付」后会在这里留下回执。</div></div></div>';
+        : '<div class="list-entry"><div class="body"><div class="meta">还没有支付记录 —— 待付款订单点「去支付」后会在这里留下回执。</div></div></div>';
 
       shell(
         '<div class="card" style="padding:14px;margin-bottom:12px">' +
@@ -3404,7 +3628,7 @@
           '<span class="ord-ok-chip' + (o.buyerOk ? " on" : "") + '">买家' + (o.buyerOk ? "已确认" : "未确认") + "</span>" +
           '<span class="ord-ok-chip' + (o.sellerOk ? " on" : "") + '">卖家' + (o.sellerOk ? "已确认" : "未确认") + "</span>" +
         "</div>" +
-        '<div class="hint" style="margin-top:8px">金额为模拟资金（BR14）：不产生真实扣款，双方确认后才视为完成。</div></div>' +
+        '<div class="hint" style="margin-top:8px">金额为模拟资金：不产生真实扣款，双方确认后才视为完成。</div></div>' +
         flow + contact + banner +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">' + ops + "</div>" +
         track +
@@ -3435,7 +3659,7 @@
 
       var revHtml = revs.length
         ? revs.map(function (rv) {
-            return '<div class="row"><div class="body"><div class="t" style="font-weight:400">' +
+            return '<div class="list-entry"><div class="body"><div class="t" style="font-weight:400">' +
               "★".repeat(rv.stars) + '<span style="color:var(--text3)">' + "★".repeat(5 - rv.stars) + "</span> " +
               esc(rv.text || "") + '</div><div class="meta">' + esc(rv.fromName) + " · " + esc(rv.atText) + "</div></div></div>";
           }).join("")
@@ -3449,10 +3673,10 @@
         '<div class="sub">' + esc(u.campus) + " · " + esc(u.verify || "") + "</div></div></div>" +
         '<div class="sect">在售（' + items.length + "）</div>" +
         (items.length
-          ? '<div class="grid">' + items.map(function (g) {
-              return '<div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' + imgbox(g.cover) +
+          ? '<div class="row row-cols-2 row-cols-md-3 row-cols-lg-4 g-3 campus-shelf">' + items.map(function (g) {
+              return '<div class="col"><div class="gcard" data-nav="#/goods/' + esc(g.id) + '">' + imgbox(g.cover, "", g.images) +
                 '<div class="info"><div class="t">' + esc(g.title) + '</div><div class="p price">' +
-                money(g.priceText) + "</div></div></div>";
+                money(g.priceText) + "</div></div></div></div>";
             }).join("") + "</div>"
           : blockEmpty("·", "暂无在售商品", "这位同学现在没有在卖的东西")) +
         '<div class="sect">收到的评价（' + revs.length + "）</div><div class=\"rows\">" + revHtml + "</div>",
@@ -3546,6 +3770,107 @@
     "</div>";
   }
 
+  function budgetText(range) {
+    return range.min != null && range.max != null ? "¥" + range.min + " – ¥" + range.max
+      : range.max != null ? (range.max === 0 ? "只接受赠送" : "最高 ¥" + range.max)
+      : range.min != null ? "最低 ¥" + range.min : "";
+  }
+
+  /* 识别只在浏览器内进行。首页的关键词沿用已有的商品搜索接口。 */
+  function needResultHtml(result, fromHome) {
+    if (!result) return "";
+    var budget = budgetText(result.range);
+    var invalid = result.range.min != null && result.range.max != null && result.range.min > result.range.max;
+    var query = result.topic && result.topic.query;
+    var canSearch = query && !invalid && (!fromHome || ui.homeQ !== query || ui.homeCat !== "all" || ui.homeTag);
+    var followUp = !fromHome && result.mount ? '<div class="need-mount" role="group" aria-label="桌沿能夹装吗？">桌沿能夹装吗？' +
+      [["clip", "能夹"], ["desk", "不能夹"]].map(function (option) {
+        var selected = result.mount === option[0];
+        return '<button class="chip' + (selected ? ' on' : '') + '" data-act="need-mount" data-mount="' + option[0] +
+          '" aria-pressed="' + selected + '">' + option[1] + '</button>';
+      }).join("") + '</div>' : "";
+    return '<div class="need-result">' +
+      (result.title ? '<div class="need-item">' + (result.direct ? "识别为" : "可以试试") +
+        ' <strong>' + esc(result.title) + '</strong></div>' : "") +
+      (budget ? '<span class="need-budget">' + esc(budget) + '</span>' : "") +
+      '<p>' + (invalid ? "最低价高于最高价，请调整预算后再搜。" : esc(result.tip)) + '</p>' + followUp + '<div class="need-actions">' +
+      (canSearch ? '<button class="btn ghost sm" data-act="need-search">查在售「' + esc(query) + '」</button>' : "") +
+      '<button class="btn fill sm" data-act="need-draft">' + (result.title ? "填入求购草稿" : "手动写求购") + '</button>' +
+      (fromHome ? '<button class="btn ghost sm" data-act="clear-q">清除搜索</button>' : "") +
+      '</div></div>';
+  }
+
+  function needFormHtml() {
+    return '<div class="need-panel">' +
+      '<label for="need-text">一句话找物</label>' +
+      '<div class="need-input"><input id="need-text" maxlength="160" autocomplete="off" value="' + esc(ui.needText) +
+        '" placeholder="如：熄灯后想看书，40 元以内">' +
+      '<button class="btn fill" data-act="need-suggest">帮我找</button></div>' +
+      '<p class="need-note">本机识别用途和预算，原句不会带入公开求购。</p>' +
+      '<div id="need-output" aria-live="polite">' + needResultHtml(ui.needResult, false) + '</div></div>';
+  }
+
+  function showNeedSuggestion(canClamp) {
+    var box = document.getElementById("need-text");
+    ui.needText = box.value;
+    if (!box.value.trim()) { box.focus(); toast("先写一句想解决的问题，或直接填物品名"); return; }
+    ui.needResult = demand.suggest(box.value, canClamp);
+    document.getElementById("need-output").innerHTML = needResultHtml(ui.needResult, false);
+  }
+
+  function startWant(result) {
+    ui.pendingWant = result ? { title: result.title, range: result.range } : null;
+    ui.pubMode = "want";
+    ui.pubTag = "";
+    ui.pubDraft = ui.editId = ui.editData = null;
+    nav("#/publish");
+  }
+
+  /* 卖家主动查看公开求购。只拉取已有列表，草稿与筛选都在浏览器内处理。 */
+  function checkSellerNeeds(button) {
+    var output = document.getElementById("seller-needs-output");
+    var box = document.getElementById("f-title");
+    var title = box.value.trim();
+    var campus = S.me.campus;
+    var label = demand.labelFor(title.replace(/^(?:出售|转让|出闲置)/, ""));
+    button.disabled = true;
+    output.textContent = "正在查看公开求购…";
+    api.wants().then(function (list) {
+      if (!output.isConnected || title !== box.value.trim()) return;
+      var groups = demand.summarize(list, campus);
+      if (!label) {
+        output.textContent = (title ? "还没认出标题里的物品。" : "填入物品名可查同类求购。") +
+          (groups.length ? campus + "正在找的有「" + groups.slice(0, 4).map(function (g) {
+            return g.label + " · " + g.count + " 人";
+          }).join("」「") + "」。" : "本校区暂时没有可归类的求购。");
+        return;
+      }
+      var group = groups.find(function (g) { return g.label === label; });
+      if (!group) {
+        output.textContent = campus + "暂无标题能归入「" + label + "」的其他同学的公开求购。";
+        return;
+      }
+      var rows = list.filter(function (w) { return group.ids.indexOf(w.id) >= 0; });
+      output.innerHTML = '<p><b>' + esc(campus) + '有 ' + group.count + ' 位同学在找「' + esc(label) + '」</b>，请先核对具体规格。</p>' +
+        '<ul>' + rows.slice(0, 3).map(function (w) {
+          return '<li>' + esc(w.title) + ' · ' + esc(w.rangeText) + (w.description ? ' · ' + esc(w.description) : '') + '</li>';
+        }).join('') + '</ul>' + (rows.length > 3 ? '<p>仅列出最近 3 条，完整需求可在求购广场查看。</p>' : '');
+    }).catch(function () {
+      if (output.isConnected && title === box.value.trim()) output.textContent = "暂时读不到求购，可以继续填写或重试。";
+    }).finally(function () { button.disabled = false; });
+  }
+
+  function demandGroupsHtml(groups, campus) {
+    return '<div class="need-panel"><div class="need-head"><h2>有人正缺</h2>' +
+      (S.me && S.me.campus ? '<button class="chip' + (campus ? ' on' : '') + '" data-act="need-campus" aria-pressed="' + !!campus + '">只看' + esc(S.me.campus) + '</button>' : '') +
+      '</div><p class="need-note">按进行中的公开求购标题归类，同一人同类只计一次，' + (S.me ? '已排除自己。' : '不含搜索次数。') + '</p>' +
+      '<div class="need-groups">' + (groups.length ? groups.map(function (g) {
+        var selected = ui.wantGroup === g.label;
+        return '<button class="chip' + (selected ? ' on' : '') + '" data-act="need-group" data-label="' + esc(g.label) + '" aria-pressed="' + selected + '">' +
+          esc(g.label) + ' <strong>' + g.count + ' 人</strong></button>';
+      }).join("") : '<span>暂时没有可归类的公开求购</span>') + '</div></div>';
+  }
+
   /* ---------- P16 求购广场（独立页） ----------
      为什么要独立：求购不是第四个品类，它解决的是「想买但没有人在卖」。
      挂在分类页尾巴上、又占着导航栏一个位置，两头都不对——
@@ -3570,10 +3895,18 @@
      停上去纸片抬起来。底部那行小字代替原来那条大 banner。 */
   function renderWants() {
     var all = ui.wantCache || [];
-    var openN = all.filter(function (w) { return w.open; }).length;
-    var respN = all.reduce(function (s, w) { return s + (w.responders || 0); }, 0);
+    var campus = ui.wantLocal && S.me ? S.me.campus : "";
+    var groups = demand.summarize(all, campus);
+    var group = groups.find(function (g) { return g.label === ui.wantGroup; });
+    if (!group) ui.wantGroup = "";
+    if (!S.me && ui.wantFilter === "mine") ui.wantFilter = "open";
 
-    var shown = all.filter(function (w) {
+    var visible = campus ? all.filter(function (w) { return w.byCampus === campus; }) : all;
+    var openN = visible.filter(function (w) { return w.open; }).length;
+    var respN = visible.reduce(function (s, w) { return s + (w.responders || 0); }, 0);
+    var shown = visible.filter(function (w) {
+      if (group) return group.ids.indexOf(w.id) !== -1;
+      if (ui.wantFilter === "mine") return w.mine;
       return ui.wantFilter === "all" ? true : (ui.wantFilter === "closed" ? !w.open : w.open);
     });
     if (ui.wantSort === "hot") {
@@ -3588,23 +3921,24 @@
       '<section class="wp-hero">' +
         '<div class="wp-ht">' +
           '<span class="wp-kicker">需求墙 · WANTED</span>' +
-          "<h1>缺什么，就在这儿喊一声</h1>" +
-          "<p>本校同学把想要的东西贴在这里，有货的人直接开聊。<b>只做校内面交</b>，不做自动匹配。</p>" +
+          "<h1>求购广场</h1>" +
+          "<p>写下想解决的问题，或直接贴出求购。有合适的闲置，就找同学聊聊。</p>" +
         "</div>" +
         '<button class="btn fill wp-pub" data-act="want-pub">＋ 发布求购</button>' +
         '<div class="wp-stats">' +
           stat("还在等货", openN, " 条") +
           stat("累计响应", respN, " 次") +
-          stat("已关闭", all.length - openN, " 条") +
+          stat("已关闭", visible.length - openN, " 条") +
         "</div>" +
       "</section>";
 
+    var filters = [["open", "进行中", openN], ["all", "全部", visible.length], ["closed", "已关闭", visible.length - openN]];
+    if (S.me) filters.push(["mine", "我的求购", visible.filter(function (w) { return w.mine; }).length]);
     var bar = '<div class="wp-bar">' +
       '<div class="wfilter">' +
-      [["open", "进行中"], ["all", "全部"], ["closed", "已关闭"]].map(function (f) {
-        var n = f[0] === "all" ? all.length : (f[0] === "open" ? openN : all.length - openN);
-        return '<button class="chip' + (ui.wantFilter === f[0] ? " on" : "") +
-          '" data-want-filter="' + f[0] + '">' + f[1] + (n ? " " + n : "") + "</button>";
+      filters.map(function (f) {
+        return '<button class="chip' + (!group && ui.wantFilter === f[0] ? " on" : "") +
+          '" data-want-filter="' + f[0] + '">' + f[1] + (f[2] ? " " + f[2] : "") + "</button>";
       }).join("") + "</div>" +
       '<div class="wsort">' +
       '<button class="' + (ui.wantSort !== "hot" ? "on" : "") + '" data-want-sort="latest">最新</button>' +
@@ -3618,16 +3952,21 @@
       "<i>想要什么写一句，有货的同学会来聊</i></button>";
 
     var body = shown.length
-      ? '<div class="wp-grid">' + shown.map(wantCardHtml).join("") + addTile + "</div>"
+      ? '<div class="wp-grid row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3">' +
+        shown.map(wantCardHtml).concat(addTile).map(function (html) { return '<div class="col">' + html + '</div>'; }).join("") + "</div>"
       : blockEmpty("📣",
           all.length ? "这个筛选下没有求购" : "还没有人贴需求",
           all.length ? "换个筛选看看，或者你自己贴一条" : "想要什么就贴一条，有货的同学会来聊",
-          all.length
+          campus ? '<button class="btn ghost sm" data-act="need-campus">查看全校</button>' : all.length
             ? '<button class="btn ghost sm" data-want-filter="all">看全部</button>'
             : '<button class="btn fill sm" data-act="want-pub">贴一条求购</button>');
 
-    shell(hero + bar + body +
-      '<p class="wp-note">求购不做自动匹配（Q05）：有货的同学会主动来聊；只做校内面交（BR04）。</p>',
+    var panels = '<section class="row g-3 mb-3"><div class="col-12 col-lg-6">' + needFormHtml() +
+      '</div><div class="col-12 col-lg-6">' + demandGroupsHtml(groups, campus) + '</div></section>';
+    var active = group ? '<p class="need-active">' + esc(group.label) + ' · ' + group.count + ' 位同学，' + shown.length + ' 条求购' +
+      '<button class="chip" data-want-filter="open">清除物品筛选 ×</button></p>' : "";
+    shell(hero + panels + bar + active + body +
+      '<p class="wp-note">请先在站内核对规格和成色，再约校内公共地点面交。关闭求购后，已有聊天仍可继续。</p>',
       /* 求购已是顶栏/底栏的一级页签，桌面再挂一条「← 返回 首页 / 求购广场」会跟导航打架 */
       { title: "求购广场", search: false, navTabs: true, crumb: false });
   }
@@ -3643,14 +3982,14 @@
     if (w.open && !w.mine) {
       cta = '<button class="btn fill wc-cta" data-want-chat="' + esc(w.id) + '">我有货，聊聊</button>';
     } else if (w.mine) {
-      cta = '<span class="wc-own">这条是你自己贴的</span>' +
-        (w.open
-          ? '<span class="wc-own-acts" style="display:flex;gap:6px;justify-content:flex-end;margin-top:6px">' +
-              '<button class="btn ghost sm" data-want-edit="' + esc(w.id) + '">编辑</button>' +
-              '<button class="btn ghost sm" data-want-close="' + esc(w.id) + '">关闭</button></span>'
-          : "");
+      cta = w.open
+        ? '<button class="btn fill wc-cta" data-want-match="' + esc(w.id) + '">' +
+          (w.alertEnabled ? '看匹配 · 提醒已开' : '看匹配与到货提醒') + '</button>' +
+          '<div class="wc-own-acts"><button class="btn ghost sm" data-want-edit="' + esc(w.id) + '">编辑</button>' +
+          '<button class="btn ghost sm" data-want-close="' + esc(w.id) + '" data-act="want-status" data-open="false">关闭求购</button></div>'
+        : '<button class="btn ghost wc-cta" data-act="want-status" data-id="' + esc(w.id) + '" data-open="true">重新开放求购</button>';
     } else {
-      cta = '<span class="wc-own">已经收下了，不再等货</span>';
+      cta = '<span class="wc-own">求购已关闭，暂不接受新会话</span>';
     }
 
     return '<article class="want-card' + (w.open ? "" : " closed") + '" data-want-id="' + esc(w.id) + '">' +
@@ -3660,6 +3999,7 @@
         st +
       "</div>" +
       '<h3 class="wc-title">' + esc(title) + "</h3>" +
+      (w.description ? '<p class="wc-desc">' + esc(w.description) + '</p>' : '') +
       '<div class="wc-price">' + esc(w.rangeText || "价位待定") + "</div>" +
       '<div class="wc-phint">' + (w.rangeText ? "愿意出的价位" : "还没写价位，聊的时候再谈") + "</div>" +
       '<div class="wc-foot">' +
@@ -3667,6 +4007,22 @@
           "<span>" + esc(w.byName) + (w.byCampus ? " · " + esc(w.byCampus) : "") + "</span></span>" +
         '<span class="wc-resp"><b>' + (w.responders || 0) + "</b> 人响应</span>" +
       "</div>" + cta + "</article>";
+  }
+
+  function changeWantStatus(id, button) {
+    var open = button.getAttribute("data-open") === "true";
+    button.disabled = true;
+    api.setWantOpen(id, open).then(function () {
+      S.cateCounts = S.v1stats = null;
+      if (location.hash !== "#/wants") return;
+      ui.wantFilter = "mine";
+      ui.wantGroup = "";
+      toast(open ? "求购已重新开放" : "已关闭求购，已有聊天仍可继续");
+      viewWants();
+    }).catch(function (e) {
+      button.disabled = false;
+      fail(e, "更新求购状态失败");
+    });
   }
 
   /* ============================================================
@@ -3716,7 +4072,7 @@
   function admError(e) {
     if (e && e.status === 403) {
       return '<div class="empty adm-denied"><div class="ic">🚫</div><b>无权访问</b>' +
-        '<div style="color:var(--text3);font-size:14px">' + esc(e.message || "管理端仅对内置管理员开放（BR16）") + "</div>" +
+        '<div style="color:var(--text3);font-size:14px">' + esc(e.message || "管理端仅对内置管理员开放") + "</div>" +
         '<div class="act"><button class="btn ghost sm" data-nav="#/home">返回首页</button></div></div>';
     }
     return blockError(e);
@@ -3725,7 +4081,7 @@
   /* ---------- P20 待办台 ---------- */
   function viewAdminTodos() {
     if (!S.me) { nav("#/admin"); return; }
-    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放" }); return; }
     var token = ++renderToken;
     admShell(blockLoading("正在加载待办台…"), "todos", "待办台");
     api.admin.todos().then(function (t) {
@@ -3854,7 +4210,7 @@
   /* ---------- P21 举报处置 ---------- */
   function viewAdminReport(id) {
     if (!S.me) { nav("#/admin/reports/" + id); return; }
-    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放" }); return; }
     var token = ++renderToken;
     admShell(blockLoading("正在加载举报详情…"), "reports", "举报处置");
     api.admin.report(id).then(function (d) {
@@ -3900,7 +4256,7 @@
         '<div class="adm-kv"><span>举报人</span><b>' + esc(d.reporterName) + "</b></div>" +
         '<div class="adm-kv"><span>提交时间</span><b>' + esc(d.atText) + "</b></div>" +
         '<div class="adm-kv"><span>举报理由</span><b>' + esc(d.reasonLabel) + "</b></div>" +
-        '<div class="adm-kv col"><span>补充说明</span><p>' + esc(d.detail) + "</p></div>" +
+        '<div class="adm-kv stacked"><span>补充说明</span><p>' + esc(d.detail) + "</p></div>" +
       "</div>" +
       '<h3 class="adm-sub">同一对象的举报 <i>' + (d.reports || []).length + " 条</i></h3>" +
       '<div class="adm-card">' + (d.reports || []).map(function (r) {
@@ -3920,7 +4276,7 @@
           '<div class="adm-kv"><span>处置动作</span><b>' + esc(d.actionLabel || "—") + "</b></div>" +
           '<div class="adm-kv"><span>处置人</span><b>' + esc(d.handledByName || "—") + "</b></div>" +
           '<div class="adm-kv"><span>处置时间</span><b>' + esc(d.handledAtText || "—") + "</b></div>" +
-          '<div class="adm-kv col"><span>理由 / 说明</span><p>' + esc(d.handleNote || "—") + "</p></div>" +
+          '<div class="adm-kv stacked"><span>理由 / 说明</span><p>' + esc(d.handleNote || "—") + "</p></div>" +
           '<button class="btn fill" data-nav="#/admin">返回待办台</button>' +
         "</div></section>";
     } else {
@@ -3929,10 +4285,10 @@
         ["offShelf", "下架商品", t.type === "goods" && t.canOffShelf,
           t.type !== "goods" ? "仅举报对象是商品时可用"
             : (t.hasActiveOrder ? "有进行中订单，暂不能下架" : (t.status === "soldOut" ? "已售出，不能下架" : ""))],
-        ["warn", "警告用户", true, "通知用户并扣 10 信誉分（BR03）"],
+        ["warn", "警告用户", true, "通知用户并扣 10 信誉分"],
         ["ban", "封禁用户", !t.ownerBanned,
           t.ownerBanned ? "该用户已被封禁"
-            : "需输入昵称二次确认；有进行中订单会被拒绝（BR17）"]
+            : "需输入昵称二次确认；有进行中订单会被拒绝"]
       ];
       right = '<section class="adm-col"><h3>处置面板</h3>' +
         '<div class="adm-card adm-handle" id="adm-handle" data-rid="' + esc(d.id) +
@@ -4004,7 +4360,7 @@
   /* ---------- P22 用户管理 ---------- */
   function viewAdminUsers() {
     if (!S.me) { nav("#/admin/users"); return; }
-    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放" }); return; }
     var token = ++renderToken;
     admShell(blockLoading("正在加载用户列表…"), "users", "用户管理");
     loadAdmUsers(token);
@@ -4116,7 +4472,7 @@
         "<span>理由：" + esc(u.banReason || "—") + "</span></div>" +
         '<button class="btn ghost sm" data-adm-unban="' + esc(u.id) + '">解禁</button>';
     } else {
-      banBlock = '<div class="adm-ban-info"><b>账号正常</b><span>封禁前会校验进行中订单数（BR17）</span></div>' +
+      banBlock = '<div class="adm-ban-info"><b>账号正常</b><span>封禁前会校验进行中订单数</span></div>' +
         '<button class="btn sm fill danger" data-adm-ban="' + esc(u.id) + '">封禁</button>';
     }
     return head +
@@ -4130,7 +4486,7 @@
     var mask = el('<div class="modal-mask" data-closable="1"></div>');
     mask.innerHTML = '<div class="modal"><h3>封禁用户「' + esc(u.nickname) + '」？</h3>' +
       '<div class="m-sub">封禁后该用户无法登录和交易，名下所有未售出商品<b>一并下架</b>；' +
-      "<b>有进行中的订单时会被拒绝</b>（BR17）。解禁后商品需其自行重新上架。</div>" +
+      "<b>有进行中的订单时会被拒绝</b>。解禁后商品需其自行重新上架。</div>" +
       '<div class="field"><label>封禁理由（2—200 字）</label>' +
       '<textarea id="adm-ban-reason" maxlength="200" placeholder="写清违规事实与依据"></textarea>' +
       '<div class="emsg" id="adm-ban-reason-err"></div></div>' +
@@ -4199,7 +4555,7 @@
    * ============================================================ */
   function viewAdminAudits() {
     if (!S.me) { nav("#/admin/audits"); return; }
-    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放（BR16）" }); return; }
+    if (S.me.role !== "admin") { admDeniedShell({ status: 403, message: "管理端仅对内置管理员开放" }); return; }
     var token = ++renderToken;
     admShell(blockLoading("正在加载审计日志…"), "audits", "审计日志");
     loadAdminAudits(token);
@@ -4338,21 +4694,97 @@
   /* ============================================================
    * 求购关闭 / 编辑（自己的进行中求购）
    * ============================================================ */
+  function showWantMatches(id) {
+    var dialog = el('<dialog class="match-dialog" aria-labelledby="match-title"></dialog>');
+    dialog.innerHTML = '<header><h2 id="match-title">同校区找物</h2>' +
+      '<button type="button" aria-label="关闭" data-match-close>×</button></header>' +
+      '<div class="match-content" aria-live="polite">正在核对在售商品…</div>';
+    var content = dialog.querySelector(".match-content");
+    document.body.appendChild(dialog);
+    dialog.addEventListener("close", function () { dialog.remove(); });
+    dialog.showModal();
+
+    function draw(data) {
+      if (!dialog.open) return;
+      var w = ui.wantCache.find(function (row) { return row.id === id; });
+      if (w && w.alertEnabled !== data.enabled) {
+        w.alertEnabled = data.enabled;
+        renderWants();
+      }
+      var criteria = [data.campus, data.topic].concat(data.specs, [data.rangeText]);
+      var results = data.items.map(function (item) {
+        return '<button class="match-item" data-match-id="' + esc(item.id) + '">' +
+          '<span>' + esc(item.title) + '</span><b>' + money2(item.price) + ' ↗</b></button>';
+      }).join("");
+      var noTopic = '<p>还没认准品名。建议只写一种物品，比如“同济高数第七版上册”。</p>' +
+        '<button class="btn ghost" data-match-edit>修改求购</button>';
+      var canEnable = data.topic && data.systemNotices;
+      var subscription = !data.systemNotices
+        ? '<p>系统通知已关闭，到货提醒已暂停。</p><button class="btn ghost sm" data-match-settings>去设置</button>' : "";
+      var toggle = canEnable || data.enabled
+        ? '<button class="btn ' + (data.enabled ? 'ghost' : 'fill') + '" data-alert-toggle="' + !data.enabled +
+          '" data-revision="' + data.revision + '">' + (data.enabled ? '关闭到货提醒' : '开启到货提醒') + '</button>' : "";
+      content.innerHTML = '<h3>' + esc(data.title) + '</h3>' + (!data.topic ? noTopic :
+        '<div class="match-criteria">' + criteria.map(function (value) { return '<b>' + esc(value) + '</b>'; }).join("") +
+        '</div><p>只核对以上条件，已排除本人发布。成色和其他要求请与卖家确认。</p>' +
+        '<strong>符合条件的在售商品 · ' + data.total + ' 件</strong>' +
+        (results || '<p>暂时没有符合条件的商品。</p>') +
+        (data.total > data.items.length ? '<p>按价格从低到高显示前 8 件。</p>' : '') +
+        '<section class="match-watch"><strong>' + (data.enabled && canEnable ? '已开启站内提醒' : '到货提醒') + '</strong>' +
+        '<p>只用这条公开求购查找新到商品，结果发到「消息 → 系统通知」。每件仅提醒一次，不会自动联系卖家。编辑或关闭求购后停止。</p>' +
+        subscription + '</section>') + toggle + '<p class="match-error" role="alert"></p>';
+    }
+    function load() {
+      api.previewWant(id).then(draw).catch(function (e) {
+        content.innerHTML = '<p>' + esc(e.message) + '</p><button class="btn ghost sm" data-match-retry>重新查询</button>';
+      });
+    }
+    dialog.addEventListener("click", function (event) {
+      var b = event.target.closest("button");
+      if (!b) return;
+      if (b.hasAttribute("data-match-close")) dialog.close();
+      if (b.hasAttribute("data-match-retry")) load();
+      if (b.dataset.matchId) { dialog.close(); nav("#/goods/" + b.dataset.matchId); }
+      if (b.hasAttribute("data-match-settings")) { dialog.close(); nav("#/settings"); }
+      if (b.hasAttribute("data-match-edit")) { dialog.close(); showWantEdit(id); }
+      if (b.hasAttribute("data-alert-toggle")) {
+        b.disabled = true;
+        api.wantAlert(id, b.dataset.alertToggle === "true", Number(b.dataset.revision)).then(function (data) {
+          if (!dialog.open) {
+            if (location.hash === "#/wants") viewWants();
+            return;
+          }
+          draw(data);
+          var next = dialog.querySelector("[data-alert-toggle]");
+          if (next) next.focus();
+        }).catch(function (e) {
+          if (!dialog.open) return;
+          b.disabled = false;
+          content.querySelector(".match-error").innerHTML = esc(e.message) +
+            ' <button data-match-retry>重新查询</button>';
+        });
+      }
+    });
+    load();
+  }
+
   function showWantEdit(id) {
     var w = (ui.wantCache || []).filter(function (x) { return x.id === id; })[0];
     if (!w) { toast("这条求购已不存在，请刷新"); return; }
     var mask = el('<div class="modal-mask"></div>');
     mask.setAttribute("data-closable", "1");
     mask.innerHTML = '<div class="modal"><h3>编辑求购</h3>' +
-      '<div class="m-sub">只改文字和期望价位；求购仍不做自动匹配（Q05）。</div>' +
+      '<div class="m-sub">保存后，旧报价和到货提醒会失效。可以按新条件重新开启提醒。</div>' +
       '<div class="field" data-f="wt"><label for="we-title">求购标题</label>' +
       '<input id="we-title" maxlength="40" value="' + esc(w.title || "") + '">' +
       '<div class="emsg"></div></div>' +
+      '<div class="field"><label for="we-desc">补充说明</label><textarea id="we-desc" maxlength="200">' +
+      esc(w.description || "") + '</textarea></div>' +
       '<div class="field" data-f="wp"><label>期望价位（可只填一边）</label>' +
       '<div class="pub-range">' +
-      '<input id="we-min" type="number" min="0" step="1" value="' + (w.rangeMin == null ? "" : esc(w.rangeMin)) + '" placeholder="最低">' +
+      '<input id="we-min" type="number" min="0" step="0.01" value="' + (w.rangeMin == null ? "" : esc(w.rangeMin)) + '" placeholder="最低">' +
       '<span class="dash">—</span>' +
-      '<input id="we-max" type="number" min="0" step="1" value="' + (w.rangeMax == null ? "" : esc(w.rangeMax)) + '" placeholder="最高">' +
+      '<input id="we-max" type="number" min="0" step="0.01" value="' + (w.rangeMax == null ? "" : esc(w.rangeMax)) + '" placeholder="最高">' +
       '</div><div class="emsg"></div></div>' +
       '<div class="form-msg" role="status" aria-live="polite"></div>' +
       '<button class="btn fill" style="width:100%" data-we-submit>保存修改</button>' +
@@ -4379,13 +4811,15 @@
       }
       if (title.length < 4 || title.length > 40) { err("wt", "标题 4—40 个字"); return; }
       if (lo !== null && hi !== null && lo > hi) { err("wp", "最低价不能高于最高价"); return; }
-      if ((lo !== null && lo < 0) || (hi !== null && hi < 0)) { err("wp", "期望价不能是负数"); return; }
+      if ([minV, maxV].some(function (v) { return v && !/^\d{1,8}(?:\.\d{1,2})?$/.test(v); })) {
+        err("wp", "期望价限 0 到 99999999.99 元，最多两位小数"); return;
+      }
       btn.disabled = true;
       btn.textContent = "保存中…";
-      api.updateWant(id, { title: title, rangeMin: lo, rangeMax: hi }).then(function () {
+      api.updateWant(id, { title: title, description: mask.querySelector("#we-desc").value.trim(), rangeMin: lo, rangeMax: hi }).then(function () {
         mask.remove();
         toast("求购已更新");
-        viewWants();
+        if (location.hash === "#/wants") viewWants();
       }).catch(function (e) {
         btn.disabled = false;
         btn.textContent = "保存修改";
@@ -4410,7 +4844,11 @@
       btn.textContent = "关闭中…";
       api.closeWant(id).then(function () {
         mask.remove();
+        S.cateCounts = S.v1stats = null;
         toast("求购已关闭");
+        if (location.hash !== "#/wants") return;
+        ui.wantFilter = "mine";
+        ui.wantGroup = "";
         viewWants();
       }).catch(function (e) {
         btn.disabled = false;
@@ -4424,11 +4862,11 @@
    * 浏览历史（2026-12-28 补）：只存当前浏览器 localStorage，最多 30 条
    *   只记录看过的在售/他人商品；自己发布的商品不进历史。
    * ============================================================ */
-  var HISTORY_KEY = "tcj_history_v1";
+  function historyKey() { return "tcj_history_v2:" + (S.me ? S.me.id : "guest"); }
 
   function readHistory() {
     try {
-      var list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+      var list = JSON.parse(localStorage.getItem(historyKey()) || "[]");
       return Array.isArray(list) ? list : [];
     } catch (e) { return []; }
   }
@@ -4442,11 +4880,11 @@
       status: g.status, at: Date.now()
     });
     list = list.slice(0, 30);
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); } catch (e) {}
+    try { localStorage.setItem(historyKey(), JSON.stringify(list)); } catch (e) {}
   }
 
   function clearHistory() {
-    try { localStorage.removeItem(HISTORY_KEY); } catch (e) {}
+    try { localStorage.removeItem(historyKey()); } catch (e) {}
   }
 
   function viewHistory() {
@@ -4479,7 +4917,27 @@
     shell(bar + grid, opts);
   }
 
+  var unmountMarket;
+  function viewMarket() {
+    shell('<main id="market">' + blockLoading("正在读取成交数据…") + '</main>',
+      { title: "校园行情", search: false, navTabs: true, crumb: false });
+    unmountMarket = window.MarketPage.mount(document.getElementById("market"), {
+      esc: esc, money: money2, error: blockError,
+      browse: function (cat) {
+        ui.homeCat = cat;
+        ui.homeTag = ui.homeQ = "";
+        ui.homeNeed = null;
+        ui.homeAvailable = true;
+        ui.homeSort = "latest";
+        ui.scrollFeed = true;
+        nav("#/home");
+      }
+    });
+  }
+
   function route() {
+    if (unmountMarket) { unmountMarket(); unmountMarket = null; }
+    document.querySelectorAll(".match-dialog, .marker-dialog").forEach(function (dialog) { dialog.close(); });
     stopChatPoll();   // 离开聊天页就停轮询；进入会话时 renderChat 会重新启动
     var h = location.hash || "#/home";
     if (h === "#/credit") {          // 旧地址归并到信誉明细（四个页签已拆成独立路由）
@@ -4488,9 +4946,23 @@
       else location.hash = h;
     }
     var changed = ui.lastRoute !== h;
+    if (changed) {
+      // 弹层挂在 body 上，不会随主视图一同销毁。返回、前进和地址栏跳转均需清理。
+      document.querySelectorAll("body > .modal-mask").forEach(function (mask) { mask.remove(); });
+      ui.pubUploading = ui.pubPick = ui.addPhotoFor = null;
+      if (ui.lastRoute && /^#\/edit\//.test(ui.lastRoute)) ui.pubDraft = ui.otherDraft = null;
+    }
+    if (changed) renderToken++;  // 登录、发布等同步页面也要丢弃上一页尚未返回的请求。
     ui.lastRoute = h;
-    /* 草稿只在发布/编辑页内有效：离开就丢，下次进来必须是干净的一张表 */
-    if (h !== "#/publish" && h.indexOf("#/edit/") !== 0) ui.pubDraft = null;
+    if (h !== "#/wants") { ui.needText = ""; ui.needResult = null; }
+    if (h !== "#/publish" && !(h === "#/login" && S.pending === "#/publish")) {
+      ui.pendingWant = null;
+      ui.pubMode = "sell";
+      if (S.pending === "#/publish") S.pending = null;
+    }
+    if (h.indexOf("#/edit/") !== 0) ui.editId = ui.editData = null;
+    /* 离开后释放内存副本。下次新发布时按当前账号和模式读取本机草稿。 */
+    if (h !== "#/publish" && h.indexOf("#/edit/") !== 0) ui.pubDraft = ui.otherDraft = null;
     if (h === "#/login") loginPage();
     else if (h.indexOf("#/goods/") === 0) viewDetail(h.slice(8));
     else if (h.indexOf("#/seller/") === 0) viewSeller(h.slice(9));
@@ -4514,6 +4986,7 @@
     else if (h === "#/me") viewMe();
     else if (h === "#/settings") viewSettings();
     else if (h === "#/wants") viewWants();
+    else if (h === "#/market") viewMarket();
     else if (h === "#/cate") viewCate();
     else viewHome();
     if (changed) window.scrollTo(0, 0);   // 同页重渲染（筛选/复用当前页）不跳回顶部
@@ -4529,6 +5002,8 @@
       ui.homeCat = "all";
       ui.homeTag = "";
       ui.homeQ = "";
+      ui.homeAvailable = false;
+      ui.homeNeed = null;
       ui.homeSort = "latest";
       ui.lastCompact = false;
       ui.homeKey = "";
@@ -4588,13 +5063,32 @@
     var favEl = e.target.closest("[data-fav]");
     if (favEl) { toggleFav(favEl.getAttribute("data-fav")); return; }
 
+    var markEl = e.target.closest("[data-mark-photo]");
+    if (markEl) {
+      var slotIndex = Number(markEl.dataset.markPhoto);
+      var imageUrl = ui.pubImages[slotIndex];
+      photoMarkers.open({
+        url: imageUrl, points: ui.pubMarkers.filter(function (p) { return p.imageUrl === imageUrl; }),
+        save: function (points) {
+          if (ui.pubImages[slotIndex] !== imageUrl) return;
+          ui.pubMarkers = ui.pubMarkers.filter(function (p) { return p.imageUrl !== imageUrl; }).concat(points);
+          savePubDraft();
+          paintPubSlot(slotIndex);
+          toast("已更新标注，提交商品后生效");
+        }
+      });
+      return;
+    }
+
     var pickEl = e.target.closest("[data-pub-pick]");
     if (pickEl) { pickPubImage(Number(pickEl.getAttribute("data-pub-pick"))); return; }
 
     var delEl = e.target.closest("[data-pub-del]");
     if (delEl) {
       var di = Number(delEl.getAttribute("data-pub-del"));
+      ui.pubMarkers = ui.pubMarkers.filter(function (p) { return p.imageUrl !== ui.pubImages[di]; });
       ui.pubImages[di] = null;
+      savePubDraft();
       paintPubSlot(di);
       return;
     }
@@ -4604,6 +5098,8 @@
 
     var wcEl = e.target.closest("[data-want-chat]");
     if (wcEl) { openWantChat(wcEl.getAttribute("data-want-chat")); return; }
+    var matchEl = e.target.closest("[data-want-match]");
+    if (matchEl) { showWantMatches(matchEl.getAttribute("data-want-match")); return; }
     var weEl = e.target.closest("[data-want-edit]");
     if (weEl) { showWantEdit(weEl.getAttribute("data-want-edit")); return; }
     var wclEl = e.target.closest("[data-want-close]");
@@ -4665,7 +5161,7 @@
 
     if (e.target.closest("[data-slot]")) {
       // 骨架一致：加号槽还在，只是把「真机调相册」这件事说清楚
-      toast("本版未接图片上传：发布后走「待补图」，72 小时内补实物图（BR07）");
+      toast("本版未接图片上传：发布后走「待补图」，72 小时内补实物图");
       return;
     }
 
@@ -4673,6 +5169,7 @@
     var wfEl = e.target.closest("[data-want-filter]");
     if (wfEl) {
       ui.wantFilter = wfEl.getAttribute("data-want-filter");
+      ui.wantGroup = "";
       renderWants();
       return;
     }
@@ -4711,16 +5208,28 @@
 
     if (e.target.closest("[data-act='clear-q']")) { ui.homeQ = ""; ui.homeFocus = false; viewHome(); return; }
     if (e.target.closest("[data-act='clear-filters']")) {
+      ui.homeAvailable = false; ui.homeNeed = null;
       ui.homeCat = "all"; ui.homeTag = ""; ui.homeQ = ""; ui.homeSort = "latest"; ui.homeFocus = false;
       viewHome();
       return;
     }
 
     var tagEl = e.target.closest("[data-tag]");
-    if (tagEl) { ui.pubTag = tagEl.getAttribute("data-tag"); viewPublish(); return; }
+    if (tagEl) { ui.pubTag = tagEl.getAttribute("data-tag"); savePubDraft(); viewPublish(); return; }
 
     var mdEl = e.target.closest("[data-mode]");
-    if (mdEl) { ui.pubMode = mdEl.getAttribute("data-mode"); viewPublish(); return; }
+    if (mdEl) {
+      var nextMode = mdEl.getAttribute("data-mode");
+      if (ui.pubUploading != null) { toast("请等图片上传完成"); return; }
+      if (nextMode !== ui.pubMode) {
+        var previous = ui.pubDraft;
+        ui.pubDraft = ui.otherDraft;
+        ui.otherDraft = previous;
+        ui.pubMode = nextMode;
+        viewPublish();
+      }
+      return;
+    }
 
     /* 我的发布：状态筛选（前端过滤，不重新请求） */
     var mgEl = e.target.closest("[data-mygoods-filter]");
@@ -4740,8 +5249,24 @@
     var ordEl = e.target.closest("[data-order-act]");
     if (ordEl) { orderAction(ordEl.getAttribute("data-order-act"), ordEl.getAttribute("data-what")); return; }
 
+    var accept = e.target.closest("[data-accept-offer]");
+    if (accept) {
+      accept.disabled = true;
+      api.conversations.accept(ui.chatId, accept.dataset.acceptOffer).then(function () {
+        toast("已同意，等待买家下单");
+        syncChatMessages();
+      }).catch(function (err) { accept.disabled = false; fail(err, "无法接受出价"); syncChatMessages(); });
+      return;
+    }
     var bgOrder = e.target.closest("[data-bargain-order]");
-    if (bgOrder) { nav("#/goods/" + bgOrder.getAttribute("data-gid")); return; }
+    if (bgOrder) {
+      var offer = chatCache.page.messages.find(function (message) {
+        return String(message.id) === bgOrder.dataset.bargainOrder;
+      });
+      if (offer && offer.offer && offer.offer.usable) buyGoods(offer.offer.goodsId, offer);
+      else toast("报价已失效，请刷新会话");
+      return;
+    }
 
     /* ---- 管理端交互（P20—P22） ---- */
     var arEl = e.target.closest("[data-adm-review]");
@@ -4807,9 +5332,13 @@
       var mm = document.querySelector(".modal-mask[data-closable]");
       if (mm) mm.remove();
     }
-    if (e.key === "Enter" && e.target && e.target.id === "chat-in") {
+    if (e.key === "Enter" && e.target && e.target.id === "chat-in" && !e.isComposing) {
       var btn = document.querySelector("[data-chat-send]");
       if (btn) btn.click();
+    }
+    if (e.key === "Enter" && e.target && e.target.id === "need-text" && !e.isComposing) {
+      e.preventDefault();
+      showNeedSuggestion();
     }
     if (e.key === "Enter" && e.target && isHomeQ(e.target.id) && !e.isComposing) {
       var el = e.target;
@@ -4852,6 +5381,12 @@
   });
 
   document.addEventListener("input", function (e) {
+    if (e.target && e.target.id === "need-text") {
+      ui.needText = e.target.value;
+      ui.needResult = null;
+      document.getElementById("need-output").textContent = "";
+      return;
+    }
     if (!e.target || !isHomeQ(e.target.id)) return;
     if (composing || e.isComposing) return;
     scheduleHomeSearch(e.target.id, e.target.value,
@@ -4863,7 +5398,11 @@
     var t = e.target;
     if (!t || !ui.pubDraft) return;
     var d = ui.pubDraft;
-    if (t.id === "f-title") d.title = t.value;
+    if (t.id === "f-title") {
+      d.title = t.value;
+      var sellerNeeds = document.getElementById("seller-needs-output");
+      if (sellerNeeds) sellerNeeds.textContent = "";
+    }
     else if (t.id === "f-price") d.price = t.value;
     else if (t.id === "f-desc") d.desc = t.value;
     else if (t.id === "f-pmin") d.pmin = t.value;
@@ -4886,12 +5425,18 @@
     if (e.target && e.target.id === "f-cat") {
       ui.pubCat = e.target.value;
       viewPublish();
+      savePubDraft();
       return;
     }
     if (!e.target || e.target.id !== "pub-file") return;
     var f = e.target.files && e.target.files[0];
     if (!f) return;
 
+    if (!S.me || ui.pubUploading != null) { toast("请等待当前图片上传完成"); return; }
+    var uploader = S.me.id, album = ui.pubImages, sourceRoute = location.hash;
+    function canApply() {
+      return S.me && S.me.id === uploader && album === ui.pubImages && sourceRoute === location.hash;
+    }
     var adding = !!ui.addPhotoFor;      // 「补图」模式：补到指定商品
     var goodsId = ui.addPhotoFor;       // 先抓下来，别在异步回调里再读
     /* 没点过具体槽位（比如直接往 input 里塞文件）就落到第一个空槽，别把图丢进 undefined */
@@ -4907,19 +5452,23 @@
     if (!adding && idx >= 0) { ui.pubUploading = idx; paintPubSlot(idx); }
 
     api.uploads(f).then(function (r) {
+      if (!canApply()) return;
       if (adding) {
         return api.goods.addImages(goodsId, [r.url]).then(function (d) {
+          if (!canApply()) return;
           toast(d.card.status === "needPhoto" ? "图已提交，商品仍在待补图" : "补图完成，商品已回「在售」");
           ui.addPhotoFor = null;
           route();
         });
       }
       ui.pubImages[idx] = r.url;
+      savePubDraft();
       ui.pubUploading = null;
       paintPubSlot(idx);
       toast("图片已就绪（" + Math.max(1, Math.round(r.size / 1024)) + " KB）");
       return null;
     }).catch(function (e2) {
+      if (!canApply()) return;
       ui.pubUploading = null;
       if (!adding && idx >= 0) paintPubSlot(idx);
       ui.addPhotoFor = null;
@@ -4986,7 +5535,8 @@
       case "clear-draft":
         clearPubDraft();
         ui.pubDraft = null;
-        ui.pubImages = [null, null, null];
+        if (ui.pubMode === "sell") { ui.pubImages = [null, null, null]; ui.pubMarkers = []; }
+        ui.pubUploading = null;
         toast("草稿已清空");
         viewPublish();
         break;
@@ -5005,10 +5555,32 @@
       }
       case "retry": route(); break;
       case "home-more": loadMoreHome(); break;
-      case "want-pub":
-        ui.pubMode = "want";
-        ui.pubTag = "";
-        nav("#/publish");
+      case "want-pub": startWant(null); break;
+      case "want-status": changeWantStatus(id, node); break;
+      case "seller-needs": checkSellerNeeds(node); break;
+      case "price-reference": showPriceReference(node); break;
+      case "need-suggest": showNeedSuggestion(); break;
+      case "need-mount": showNeedSuggestion(node.getAttribute("data-mount") === "clip"); break;
+      case "need-draft":
+        startWant(location.hash === "#/wants" ? ui.needResult : ui.homeNeed || demand.suggest(ui.homeQ));
+        break;
+      case "need-clear": ui.homeAvailable = false; ui.homeNeed = null; viewHome(); break;
+      case "need-search":
+        ui.homeAvailable = false;
+        ui.homeNeed = location.hash === "#/wants" ? ui.needResult : ui.homeNeed || demand.suggest(ui.homeQ);
+        ui.homeCat = "all"; ui.homeTag = ""; ui.homeFocus = false; ui.scrollFeed = true;
+        ui.homeQ = ui.homeNeed.topic.query;
+        nav("#/home");
+        break;
+      case "need-campus":
+        ui.wantLocal = !ui.wantLocal;
+        ui.wantGroup = "";
+        renderWants();
+        break;
+      case "need-group":
+        ui.wantGroup = ui.wantGroup === node.getAttribute("data-label") ? "" : node.getAttribute("data-label");
+        ui.wantFilter = "open";
+        renderWants();
         break;
       case "notices-read":
         api.me.markNoticesRead().then(function () {
@@ -5083,7 +5655,8 @@
   function orderAction(id, what) {
     if (what === "去支付") {
       // 订单已在（"待付款"），直接进收银台，不必再确认面交信息
-      api.orders.detail(id).then(function (o) { openPay(null, o); })
+      var current = renderToken;
+      api.orders.detail(id).then(function (o) { if (current === renderToken) openPay(null, o); })
         .catch(function (e) { fail(e); });
     } else if (what === "确认收货" || what === "确认已交付") {
       confirmOrderModal(id, what);
@@ -5119,8 +5692,8 @@
     mask.innerHTML = '<div class="modal"><h3>' +
       (isBuyer ? "确认已经收到商品？" : "确认已经把商品交给买家？") + "</h3>" +
       '<div class="m-sub">' + (isBuyer
-        ? "确认后表示你已验货并收货；等另一方也确认，订单会自动完成，模拟资金将放款给卖家（BR15）。单方确认不会立刻完成。"
-        : "确认后表示你已按约定完成交付；等另一方确认收货，订单会自动完成，模拟资金将放款给你（BR15）。单方确认不会立刻完成。") +
+        ? "确认后表示你已验货并收货；等另一方也确认，订单会自动完成，模拟资金将放款给卖家。单方确认不会立刻完成。"
+        : "确认后表示你已按约定完成交付；等另一方确认收货，订单会自动完成，模拟资金将放款给你。单方确认不会立刻完成。") +
       "</div>" +
       '<div class="form-msg" role="status" aria-live="polite"></div>' +
       '<button class="btn fill" style="width:100%" data-confirm-ok>' +
@@ -5175,10 +5748,13 @@
     }).catch(function (e) { fail(e, "打开会话失败"); });
   }
 
-  function buyGoods(goodsId) {
+  function buyGoods(goodsId, quote) {
     if (!S.me) { S.pending = "#/goods/" + goodsId; location.hash = "#/login"; toast("下单需要先登录"); return; }
+    var current = renderToken;
     api.goods.detail(goodsId).then(function (d) {
-      openPay(d.card, null);
+      if (current !== renderToken) return;
+      if (d.card.status !== "onSale") { toast("商品暂不可买，请刷新确认"); return; }
+      openPay(d.card, null, quote);
     }).catch(function (e) { fail(e, "下单失败"); });
   }
 
@@ -5190,15 +5766,28 @@
     }).catch(function (e) { fail(e, "改状态失败"); });
   }
 
+  function clearSessionState() {
+    if (window.TCJ_WS) window.TCJ_WS.sync(false);
+    stopChatPoll();
+    S.me = S.meView = S.pending = settingsView = null;
+    S.badges = { m: 0, n: 0 };
+    ui.chatId = null;
+    chatCache = { list: [], page: null };
+    ui.wantFilter = "open"; ui.wantLocal = false; ui.wantGroup = ""; ui.wantCache = [];
+    ui.pendingWant = ui.needResult = ui.homeNeed = null; ui.needText = ""; ui.homeQ = "";
+    ui.homeAvailable = false; ui.homeQuery = null; ui.homeKey = ""; ui.homeItems = [];
+    ui.pubDraft = ui.otherDraft = null; ui.pubImages = []; ui.pubMarkers = [];
+    ui.pubUploading = ui.pubPick = ui.addPhotoFor = ui.editData = ui.editId = null;
+  }
+
   function doLogout() {
     if (window.TCJ_WS) window.TCJ_WS.sync(false);
     api.auth.logout().then(function () {
-      S.me = null; S.meView = null; S.badges = { m: 0, n: 0 };
       toast("已退出登录");
-      location.hash = "#/login";
-      route();
     }).catch(function () {
-      S.me = null; S.meView = null;
+      toast("暂时无法确认退出状态，请重试");
+    }).finally(function () {
+      clearSessionState();
       location.hash = "#/login";
       route();
     });

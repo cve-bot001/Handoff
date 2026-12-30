@@ -152,7 +152,7 @@ public class AdminService {
     @Transactional
     public void reviewGoods(String adminId, String goodsId, Requests.ReviewGoods req) {
         requireAdmin(adminId);
-        GoodsRepository.GoodsRow g = goods.findById(goodsId)
+        GoodsRepository.GoodsRow g = goods.lockById(goodsId)
                 .orElseThrow(() -> BizException.notFound("这件商品不存在"));
         if (!"pendingReview".equals(g.status())) {
             throw BizException.conflict("这件商品已不在待审核列表（可能已被处理）");
