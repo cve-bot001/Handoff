@@ -323,19 +323,19 @@ b, strong { font-weight: 800; }
 
 /* ---------- 6. 通用纸片卡片 ---------- */
 .card, .menu, .set-card, .set-group, .notice-entry,
-.want-card, .banner, .row, .conv, .seller, .user-pop, .modal, .bargain-card {
+.want-card, .banner, .list-entry, .conv, .seller, .user-pop, .modal, .bargain-card {
   border: var(--bd);
   border-radius: var(--r-card);
   box-shadow: var(--sh-1);
   background: var(--surface);
 }
 
-.row:hover, .menu .mi:hover { background: var(--bg); }
-.row .imgbox { border: 1.5px solid var(--text); }
-.row .t { font-weight: 800; }
-.row .meta { color: var(--text2); }
+.list-entry:hover, .menu .mi:hover { background: var(--bg); }
+.list-entry .imgbox { border: 1.5px solid var(--text); }
+.list-entry .t { font-weight: 800; }
+.list-entry .meta { color: var(--text2); }
 .price { color: var(--accent); font-weight: 900; }
-.row .side .price { font-size: 17px; }
+.list-entry .side .price { font-size: 17px; }
 
 .menu .mi { border-bottom: 1.5px dashed var(--divider); font-weight: 700; }
 .menu .mi:last-child { border-bottom: 0; }
@@ -667,6 +667,11 @@ b, strong { font-weight: 800; }
 .sk-line { background: var(--sunken); }
 
 /* ---------- 14. 求购广场：需求墙 ---------- */
+.need-panel, .need-input input { border: var(--bd); }
+.need-panel:first-child { background: var(--amber-50); }
+.need-panel > label, .need-head h2, .need-item strong { font-weight: 900; }
+.need-groups strong { color: var(--primary-700); }
+.need-groups .on strong { color: inherit; }
 .wp-hero { border: var(--bd); border-radius: var(--r-lg); box-shadow: var(--sh-1); }
 .wp-kicker { font-weight: 900; color: var(--text2); letter-spacing: .2em; }
 .wp-hero h1 { font-weight: 900; letter-spacing: 0; }
@@ -826,7 +831,7 @@ b, strong { font-weight: 800; }
 }
 
 /* 内部带按钮的容器：hover 只长投影，不做位移（否则鼠标下的按钮会“跑”） */
-.want-card:hover, .row:hover, .notice-entry:hover, .conv:hover {
+.want-card:hover, .list-entry:hover, .notice-entry:hover, .conv:hover {
   transform: none;
 }
 .want-card:hover, .notice-entry:hover { box-shadow: 5px 5px 0 var(--text); }
@@ -1222,8 +1227,8 @@ b, strong { font-weight: 800; }
 .adm-kv:last-child { border-bottom: 0; }
 .adm-kv span { color: var(--text2); flex: none; }
 .adm-kv b { text-align: right; overflow-wrap: anywhere; }
-.adm-kv.col { flex-direction: column; align-items: stretch; }
-.adm-kv.col p { margin: 4px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.adm-kv.stacked { flex-direction: column; align-items: stretch; }
+.adm-kv.stacked p { margin: 4px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .adm-rep-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-bottom: 1px dashed var(--divider); font-size: 13px; }
 .adm-rep-row:last-child { border-bottom: 0; }
 .adm-rep-row b { font-size: 12.5px; }
@@ -1357,3 +1362,15 @@ b, strong { font-weight: 800; }
 .ord-ok-chip { display: inline-block; border: 1.5px solid var(--text); border-radius: 999px;
   padding: 2px 10px; font-size: 12px; font-weight: 700; background: var(--surface); color: var(--text2); }
 .ord-ok-chip.on { background: #00C16E; color: #141414; font-weight: 800; }
+
+.market-shortcut, .marker-dialog, .defects { border: var(--bd); box-shadow: var(--sh-1); }
+.marker-dialog { box-shadow: var(--sh-pop); }
+
+.market-paper, .market-kpis .col > div, .market-stock, .market-range, .market-tip {
+  border: var(--bd); box-shadow: var(--sh-1);
+}
+.market-legend i { border: var(--bd); }
+
+.match-dialog { border: var(--bd); box-shadow: var(--sh-pop); }
+.match-item { border: var(--bd); box-shadow: 2px 2px var(--text); }
+.match-item:hover { background: var(--primary-50); }
