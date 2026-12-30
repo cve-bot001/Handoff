@@ -8,19 +8,15 @@
   3) 等定时任务扫到它，断言订单变成「已取消」
   4) 断言商品回到「在售」，且买卖双方各收到一条通知
 
-前置（因为要等定时任务，服务必须用较短的扫描间隔启动）：
-    python tools/serve.py --port 8081          # 先起库
-    java -jar backend/target/tongchuangji-server-1.0.0.jar \\
-         --server.port=8081 \\
-         --app.order.pay-timeout-minutes=1 \\
-         --app.order.expire-scan-ms=2000 \\
-         --app.order.expire-initial-delay-ms=1000
+前置：MySQL + Redis + 后端已起。支付超时默认 30 分钟，由 Redis ZSET 延迟队列驱动、
+DB 扫表兜底；本脚本把 created_at 与 ZSET score 一起挪到过去来模拟超时，不依赖特殊启动参数。
 
 用法：
     python tools/_check_order_timeout.py [base_url]
 
 注意：会写库（下一单、改一条 created_at）。跑完建议 python tools/verify_all.py 复位。
 """
+import os
 import http.cookiejar
 import json
 import subprocess
@@ -33,6 +29,8 @@ import urllib.request
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/")
 MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 MYSQL = r"D:\php\phpstudy\phpstudy_pro\Extensions\MySQL5.7.26\bin\mysql.exe"
+DOCKER = r"D:\Docker\Docker\resources\bin\docker.EXE"
+REDIS_CLI = r"D:\Document\班级\作业\javaweb\第三周\同窗集-校园二手交易平台\系统实现\artifacts\redis\redis-cli.exe"
 DB = "tongchuangji"
 PHONE, PWD = "13812340000", "123456"
 CANDIDATES = ["G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08",
@@ -84,6 +82,17 @@ def mysql(sql):
     return (r.stdout or "").strip()
 
 
+def redis_cli(*args):
+    """优先便携版 redis-cli.exe；否则回退 Docker 容器。"""
+    if os.path.exists(REDIS_CLI):
+        cmd = [REDIS_CLI, *args]
+    else:
+        cmd = [DOCKER, "exec", "tcj-redis", "redis-cli", *args]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return (r.stdout or "").strip()
+
+
+
 def main():
     print("== 订单超时自动取消 ==")
     st, res = call("POST", "/api/auth/login", {"phone": PHONE, "password": PWD})
@@ -112,9 +121,12 @@ def main():
     card = res["data"]["card"]
     ok("下单后商品被锁成已预订", card["status"] == "reserved", card.get("status"))
 
-    # 把创建时间往前挪 10 分钟（超时阈值在服务端设的是 1 分钟）
-    mysql("UPDATE orders SET created_at = DATE_SUB(NOW(), INTERVAL 10 MINUTE) WHERE id='%s';" % order_id)
-    print("  已把 %s 的创建时间改到 10 分钟前，等定时任务…" % order_id)
+    # 支付超时默认 30 分钟，由 Redis ZSET 延迟队列消费 + DB 扫表兜底。
+    # 同时把 created_at 挪到 40 分钟前（过 consumePayTimeout 的二次时间校验）、
+    # 把 ZSET 的 score 改到过去（触发延迟队列消费），两者缺一不可。
+    mysql("UPDATE orders SET created_at = DATE_SUB(NOW(), INTERVAL 40 MINUTE) WHERE id='%s';" % order_id)
+    redis_cli("ZADD", "tcj:order:delay", "1", "pay:" + order_id)
+    print("  已把 %s 的创建时间与延迟队列任务挪到过去，等定时任务…" % order_id)
 
     deadline = time.time() + 45
     status = None

@@ -14,6 +14,7 @@ import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -140,5 +141,19 @@ public class MeController {
     public ApiResponse<WantView> createWant(@Valid @RequestBody Requests.PublishWant req,
                                             HttpSession session) {
         return ApiResponse.ok(me.createWant(SessionUtil.currentUserId(session), req));
+    }
+
+    /** 编辑自己的求购：仅发布者、进行中 */
+    @PutMapping("/wants/{id}")
+    public ApiResponse<WantView> updateWant(@PathVariable String id,
+                                            @Valid @RequestBody Requests.PublishWant req,
+                                            HttpSession session) {
+        return ApiResponse.ok(me.updateWant(SessionUtil.currentUserId(session), id, req));
+    }
+
+    /** 关闭自己的求购：仅发布者 */
+    @PostMapping("/wants/{id}/close")
+    public ApiResponse<WantView> closeWant(@PathVariable String id, HttpSession session) {
+        return ApiResponse.ok(me.closeWant(SessionUtil.currentUserId(session), id));
     }
 }

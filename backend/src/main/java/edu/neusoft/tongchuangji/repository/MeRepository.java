@@ -1,5 +1,7 @@
 package edu.neusoft.tongchuangji.repository;
 
+import edu.neusoft.tongchuangji.ws.RealtimeEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -26,7 +28,7 @@ public class MeRepository {
     public record CreditRow(String item, int delta, LocalDateTime atLabel) {
     }
 
-    public record ReviewRow(String targetUserId, String fromUserId, int stars, String text,
+    public record ReviewRow(String orderId, String targetUserId, String fromUserId, int stars, String text,
                             LocalDateTime createdAt) {
     }
 
@@ -39,9 +41,11 @@ public class MeRepository {
     }
 
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher events;
 
-    public MeRepository(JdbcTemplate jdbc) {
+    public MeRepository(JdbcTemplate jdbc, ApplicationEventPublisher events) {
         this.jdbc = jdbc;
+        this.events = events;
     }
 
     // ---------------- 通知 ----------------
@@ -107,9 +111,9 @@ public class MeRepository {
     }
 
     public List<ReviewRow> listReviews(String targetUserId) {
-        return jdbc.query("SELECT target_user_id,from_user_id,stars,text,created_at FROM review "
+        return jdbc.query("SELECT order_id,target_user_id,from_user_id,stars,text,created_at FROM review "
                         + "WHERE target_user_id=? ORDER BY created_at DESC",
-                (rs, i) -> new ReviewRow(rs.getString("target_user_id"), rs.getString("from_user_id"),
+                (rs, i) -> new ReviewRow(rs.getString("order_id"), rs.getString("target_user_id"), rs.getString("from_user_id"),
                         rs.getInt("stars"), rs.getString("text"),
                         rs.getTimestamp("created_at").toLocalDateTime()), targetUserId);
     }
@@ -175,6 +179,17 @@ public class MeRepository {
                         rs.getString("by_user_id"), rs.getInt("responders"), rs.getBoolean("is_open"),
                         ts(rs.getTimestamp("created_at"))), id);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    /** 编辑自己的求购：仅本人、且仍在进行中时可改 */
+    public int updateWant(String id, String title, BigDecimal lo, BigDecimal hi) {
+        return jdbc.update("UPDATE want SET title=?, range_min=?, range_max=? WHERE id=? AND is_open=1",
+                title, lo, hi, id);
+    }
+
+    /** 关闭自己的求购（幂等：已关闭的再关返回 0 行） */
+    public int closeWant(String id) {
+        return jdbc.update("UPDATE want SET is_open=0 WHERE id=? AND is_open=1", id);
     }
 
     // ---------------- 设置 / 注销 / 反馈 ----------------
@@ -303,6 +318,8 @@ public class MeRepository {
         String id = String.format("N%02d", max == null ? 1 : max);
         jdbc.update("INSERT INTO notification(id,user_id,text,read_flag,created_at) VALUES(?,?,?,0,NOW())",
                 id, userId, text);
+        // 通知落库后叫醒前端刷新角标；订单/审核/举报/封禁等所有通知都走这里，一处接入全覆盖
+        events.publishEvent(new RealtimeEvent(userId, RealtimeEvent.NOTICE, java.util.Map.of("text", text)));
     }
 
     public void addReputation(String userId, int delta) {

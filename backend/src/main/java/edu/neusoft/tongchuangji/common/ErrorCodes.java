@@ -40,6 +40,9 @@ public final class ErrorCodes {
     // ---- 支付（模拟）----
     public static final int PAY_FAILED = 40200;
 
+    // ---- 限流 ----
+    public static final int RATE_LIMITED = 42900;   // 请求过于频繁（HTTP 429）
+
     // ---- 服务器 ----
     public static final int SERVER_ERROR = 50000;
 

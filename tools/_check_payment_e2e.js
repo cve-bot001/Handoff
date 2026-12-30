@@ -189,8 +189,7 @@ async function login(page, phone) {
   console.log("通过 " + pass + " 项，失败 " + fail + " 项");
   console.log("=========================================");
 
-  await ctx.close();
-  await mctx.close();
+  ctx.close().catch(() => {}); mctx.close().catch(() => {});   // 不 await：部分环境 close 会挂住
   process.exit(fail ? 1 : 0);
 })().catch(e => {
   console.error("FATAL", e);
