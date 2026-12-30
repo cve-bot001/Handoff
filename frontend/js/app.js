@@ -4165,6 +4165,13 @@
     });
   }
 
+  function admReasonError(input, message) {
+    var field = input.closest(".field");
+    input.setAttribute("aria-invalid", message ? "true" : "false");
+    field.classList.toggle("err", !!message);
+    field.querySelector(".emsg").textContent = message;
+  }
+
   function admRejectModal(id, title) {
     var mask = el('<div class="modal-mask" data-closable="1"></div>');
     var picked = ADM_REJECT_REASONS[0];
@@ -4176,23 +4183,26 @@
           (i === 0 ? " checked" : "") + ">" + esc(r) + "</label>";
       }).join("") +
       '<label class="radio-row"><input type="radio" name="rj" value="__custom">其他（填写原因）</label>' +
-      '<input id="adm-rj-custom" maxlength="200" placeholder="自定义原因（选「其他」时必填）" hidden>' +
-      '<div class="emsg" id="adm-rj-err"></div></div>' +
+      '<input id="adm-rj-custom" maxlength="200" aria-label="自定义驳回原因" aria-describedby="adm-rj-err" placeholder="自定义原因（选「其他」时必填）" hidden>' +
+      '<div class="emsg" id="adm-rj-err" role="status"></div></div>' +
       '<button class="btn fill danger" style="width:100%" id="adm-rj-ok">确认驳回</button>' +
       '<div style="text-align:center;margin-top:10px"><button class="tb-btn" data-act="close-modal">取消</button></div></div>';
     document.body.appendChild(mask);
+    var custom = mask.querySelector("#adm-rj-custom");
+    custom.addEventListener("input", function () { admReasonError(custom, ""); });
     mask.addEventListener("change", function (ev) {
       if (ev.target.name === "rj") {
         picked = ev.target.value;
-        mask.querySelector("#adm-rj-custom").hidden = picked !== "__custom";
+        custom.hidden = picked !== "__custom";
+        admReasonError(custom, "");
       }
     });
     mask.querySelector("#adm-rj-ok").addEventListener("click", function () {
       var btn = this;
-      var reason = picked === "__custom"
-        ? (mask.querySelector("#adm-rj-custom").value || "").trim() : picked;
+      var reason = picked === "__custom" ? custom.value.trim() : picked;
       if (reason.length < 2) {
-        mask.querySelector("#adm-rj-err").textContent = "请填写驳回原因（至少 2 个字）";
+        admReasonError(custom, "请填写驳回原因（至少 2 个字）");
+        custom.focus();
         return;
       }
       btn.disabled = true; btn.textContent = "提交中…";
@@ -4202,7 +4212,7 @@
         viewAdminTodos();
       }).catch(function (e) {
         btn.disabled = false; btn.textContent = "确认驳回";
-        mask.querySelector("#adm-rj-err").textContent = e.message || "操作失败，请重试（原因已保留）";
+        admReasonError(custom, e.message || "操作失败，请重试（原因已保留）");
       });
     });
   }
@@ -4298,9 +4308,9 @@
               '<input type="radio" name="adm-act" value="' + a[0] + '"' + (a[2] ? "" : " disabled") + ">" +
               "<b>" + a[1] + "</b>" + (a[3] ? "<i>" + esc(a[3]) + "</i>" : "") + "</label>";
           }).join("") + "</div>" +
-          '<div class="field"><label>处置理由（除「仅驳回」外必填）</label>' +
-            '<textarea id="adm-rs-reason" maxlength="300" placeholder="写清处置依据，会通知相关方"></textarea>' +
-            '<div class="emsg" id="adm-rs-reason-err"></div></div>' +
+          '<div class="field"><label for="adm-rs-reason">处置理由（除「仅驳回」外必填）</label>' +
+            '<textarea id="adm-rs-reason" aria-describedby="adm-rs-reason-err" maxlength="300" placeholder="写清处置依据，会通知相关方"></textarea>' +
+            '<div class="emsg" id="adm-rs-reason-err" role="status"></div></div>' +
           '<div class="field" id="adm-rs-banbox" hidden><label>封禁二次确认：输入用户昵称 <b>' +
             esc(t.ownerNickname || "") + "</b></label>" +
             '<input id="adm-rs-nick" autocomplete="off" placeholder="完整输入昵称"><div class="emsg"></div></div>' +
@@ -4323,8 +4333,8 @@
         (box.querySelector("#adm-rs-nick").value || "").trim() === box.getAttribute("data-nick");
       btn.disabled = !act || (act !== "reject" && reason.length < 2) || !nickOk;
       box.querySelector("#adm-rs-banbox").hidden = act !== "ban";
-      box.querySelector("#adm-rs-reason-err").textContent =
-        (act && act !== "reject" && reason.length < 2) ? "该处置需要填写理由（至少 2 个字）" : "";
+      admReasonError(box.querySelector("#adm-rs-reason"),
+        act && act !== "reject" && reason.length < 2 ? "该处置需要填写理由（至少 2 个字）" : "");
     }
     box.addEventListener("change", function (ev) {
       if (ev.target.name === "adm-act") { act = ev.target.value; sync(); }
