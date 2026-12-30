@@ -74,6 +74,6 @@ public class AuthInterceptor implements HandlerInterceptor {
             return false;
         }
         String path = request.getRequestURI();
-        return PUBLIC_READ_PREFIX.stream().anyMatch(path::startsWith);
+        return "/api/market".equals(path) || PUBLIC_READ_PREFIX.stream().anyMatch(path::startsWith);
     }
 }

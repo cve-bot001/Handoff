@@ -3,7 +3,9 @@ package edu.neusoft.tongchuangji.repository;
 import edu.neusoft.tongchuangji.ws.RealtimeEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -32,8 +34,9 @@ public class MeRepository {
                             LocalDateTime createdAt) {
     }
 
-    public record WantRow(String id, String title, BigDecimal rangeMin, BigDecimal rangeMax,
-                          String byUserId, int responders, boolean open, LocalDateTime createdAt) {
+    public record WantRow(String id, String title, String description, BigDecimal rangeMin, BigDecimal rangeMax,
+                          String byUserId, int responders, boolean open, LocalDateTime createdAt,
+                          int revision, boolean alertEnabled) {
     }
 
     public record UserSettings(boolean notifyMessage, boolean notifyOrder, boolean notifySystem,
@@ -41,18 +44,20 @@ public class MeRepository {
     }
 
     private final JdbcTemplate jdbc;
+    private final IdSequence ids;
     private final ApplicationEventPublisher events;
 
-    public MeRepository(JdbcTemplate jdbc, ApplicationEventPublisher events) {
+    public MeRepository(JdbcTemplate jdbc, ApplicationEventPublisher events, IdSequence ids) {
         this.jdbc = jdbc;
         this.events = events;
+        this.ids = ids;
     }
 
     // ---------------- 通知 ----------------
 
     public List<NotificationRow> listNotifications(String userId) {
         return jdbc.query("SELECT id,text,read_flag,created_at FROM notification WHERE user_id=? "
-                        + "ORDER BY created_at DESC",
+                        + "ORDER BY created_at DESC,LENGTH(id) DESC,id DESC",
                 (rs, i) -> new NotificationRow(rs.getString("id"), rs.getString("text"),
                         rs.getBoolean("read_flag"),
                         rs.getTimestamp("created_at").toLocalDateTime()), userId);
@@ -150,46 +155,49 @@ public class MeRepository {
     // ---------------- 求购 ----------------
 
     public List<WantRow> listWants() {
-        return jdbc.query("SELECT id,title,range_min,range_max,by_user_id,responders,is_open,created_at "
-                        + "FROM want ORDER BY created_at DESC",
-                (rs, i) -> new WantRow(rs.getString("id"), rs.getString("title"),
-                        rs.getBigDecimal("range_min"), rs.getBigDecimal("range_max"),
-                        rs.getString("by_user_id"), rs.getInt("responders"), rs.getBoolean("is_open"),
-                        ts(rs.getTimestamp("created_at"))));
+        return jdbc.query(WANT_SELECT + " ORDER BY created_at DESC, id DESC", WANT_MAPPER);
     }
+
+    private static final String WANT_SELECT =
+            "SELECT id,title,description,range_min,range_max,by_user_id,responders,is_open,created_at,revision,alert_enabled FROM want";
+    private static final RowMapper<WantRow> WANT_MAPPER = (rs, i) ->
+            new WantRow(rs.getString("id"), rs.getString("title"), rs.getString("description"),
+                    rs.getBigDecimal("range_min"), rs.getBigDecimal("range_max"), rs.getString("by_user_id"),
+                    rs.getInt("responders"), rs.getBoolean("is_open"), ts(rs.getTimestamp("created_at")),
+                    rs.getInt("revision"), rs.getBoolean("alert_enabled"));
 
     /** 下一个求购编号 W01、W02……（与底图编号规则一致，不用自增主键对外） */
     public String nextWantId() {
-        Integer max = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)),0)+1 FROM want", Integer.class);
-        return String.format("W%02d", max == null ? 1 : max);
+        return ids.next("W");
     }
 
-    public void insertWant(String id, String title, BigDecimal lo, BigDecimal hi, String byUserId) {
-        jdbc.update("INSERT INTO want(id,title,range_min,range_max,by_user_id,responders,is_open,created_at) "
-                + "VALUES(?,?,?,?,?,0,1,NOW())", id, title, lo, hi, byUserId);
+    public void insertWant(String id, String title, String description, BigDecimal lo, BigDecimal hi, String byUserId) {
+        jdbc.update("INSERT INTO want(id,title,description,range_min,range_max,by_user_id,responders,is_open,created_at) "
+                + "VALUES(?,?,?,?,?,?,0,1,NOW())", id, title, description, lo, hi, byUserId);
     }
 
     public Optional<WantRow> findWant(String id) {
-        List<WantRow> rows = jdbc.query(
-                "SELECT id,title,range_min,range_max,by_user_id,responders,is_open,created_at "
-                        + "FROM want WHERE id=?",
-                (rs, i) -> new WantRow(rs.getString("id"), rs.getString("title"),
-                        rs.getBigDecimal("range_min"), rs.getBigDecimal("range_max"),
-                        rs.getString("by_user_id"), rs.getInt("responders"), rs.getBoolean("is_open"),
-                        ts(rs.getTimestamp("created_at"))), id);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+        return jdbc.query(WANT_SELECT + " WHERE id=?", WANT_MAPPER, id).stream().findFirst();
+    }
+
+    /** 关闭、重新开放和发起求购会话共用行锁，避免关闭后又新建会话。 */
+    public Optional<WantRow> lockWant(String id) {
+        return jdbc.query(WANT_SELECT + " WHERE id=? FOR UPDATE", WANT_MAPPER, id).stream().findFirst();
+    }
+
+    public void setWantOpen(String id, String ownerId, boolean open) {
+        jdbc.update("UPDATE want SET revision=revision+1, alert_enabled=0, is_open=? WHERE id=? AND by_user_id=?", open, id, ownerId);
     }
 
     /** 编辑自己的求购：仅本人、且仍在进行中时可改 */
-    public int updateWant(String id, String title, BigDecimal lo, BigDecimal hi) {
-        return jdbc.update("UPDATE want SET title=?, range_min=?, range_max=? WHERE id=? AND is_open=1",
-                title, lo, hi, id);
+    public int updateWant(String id, String title, String description, BigDecimal lo, BigDecimal hi) {
+        return jdbc.update("UPDATE want SET revision=revision+1, alert_enabled=0, title=?, description=?, range_min=?, range_max=? WHERE id=? AND is_open=1",
+                title, description, lo, hi, id);
     }
 
     /** 关闭自己的求购（幂等：已关闭的再关返回 0 行） */
     public int closeWant(String id) {
-        return jdbc.update("UPDATE want SET is_open=0 WHERE id=? AND is_open=1", id);
+        return jdbc.update("UPDATE want SET revision=revision+1, alert_enabled=0, is_open=0 WHERE id=? AND is_open=1", id);
     }
 
     // ---------------- 设置 / 注销 / 反馈 ----------------
@@ -234,8 +242,9 @@ public class MeRepository {
                   notify_message=0, notify_order=0, notify_system=0, phone_visibility='none'
                 WHERE id=?
                 """, userId);
-        jdbc.update("UPDATE goods SET status='offShelf' WHERE seller_id=? AND status<>'soldOut'", userId);
+        jdbc.update("UPDATE goods SET revision=revision+1, status='offShelf' WHERE seller_id=? AND status<>'soldOut'", userId);
         jdbc.update("DELETE FROM favorite WHERE user_id=?", userId);
+        jdbc.update("UPDATE want SET revision=revision+1, alert_enabled=0, is_open=0 WHERE by_user_id=?", userId);
         jdbc.update("DELETE FROM notification WHERE user_id=?", userId);
         jdbc.update("DELETE FROM credit_ledger WHERE user_id=?", userId);
     }
@@ -311,11 +320,9 @@ public class MeRepository {
                 userId, item, delta);
     }
 
+    @Transactional
     public void addNotification(String userId, String text) {
-        Integer max = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)),0)+1 FROM notification",
-                Integer.class);
-        String id = String.format("N%02d", max == null ? 1 : max);
+        String id = ids.next("N");
         jdbc.update("INSERT INTO notification(id,user_id,text,read_flag,created_at) VALUES(?,?,?,0,NOW())",
                 id, userId, text);
         // 通知落库后叫醒前端刷新角标；订单/审核/举报/封禁等所有通知都走这里，一处接入全覆盖

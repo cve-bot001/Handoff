@@ -17,7 +17,7 @@ public record GoodsCard(String id, String title, String cat, String catName, Str
     public record Detail(GoodsCard card, List<Spec> spec, String description, String createdAt,
                          UserView.Brief seller, boolean favorited, String activeHint,
                          String activeOrderId, String activeOrderStatus, String activeOrderStatusLabel,
-                         String meetSuggest, String escrowText, String riskTip) {
+                         String meetSuggest, String escrowText, String riskTip, List<Requests.PhotoMarker> markers) {
     }
 
     public record Spec(String key, String label, String value) {

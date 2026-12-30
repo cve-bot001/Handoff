@@ -50,6 +50,19 @@ public final class Fmt {
         return "¥" + sb.reverse() + frac;
     }
 
+    public static String rangeText(BigDecimal lo, BigDecimal hi) {
+        if (lo == null && hi == null) {
+            return "价格面议";
+        }
+        if (lo == null) {
+            return "≤ " + money(hi);
+        }
+        if (hi == null) {
+            return "≥ " + money(lo);
+        }
+        return money(lo) + " — " + money(hi);
+    }
+
     public static String date(LocalDateTime t) {
         return t == null ? "" : t.format(DATE);
     }

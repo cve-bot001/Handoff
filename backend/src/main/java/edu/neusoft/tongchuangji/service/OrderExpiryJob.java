@@ -175,6 +175,7 @@ public class OrderExpiryJob {
             return false;   // 期间双方已确认 / 已被处理，跳过
         }
         payments.markSettled(id);
+        orders.closeFulfilledWant(id);
         goods.markSoldOutIfReserved(goodsId);
         String msg = "订单 " + id + " 超过 " + receiveTimeoutHours
                 + " 小时另一方仍未确认，系统已自动完成，模拟资金 " + Fmt.money(amount)

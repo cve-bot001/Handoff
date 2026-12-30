@@ -42,6 +42,7 @@ public final class Labels {
             case "rejected" -> "已拒绝";
             case "pending" -> "待回应";
             case "accepted" -> "已接受";
+            case "ordered" -> "已下单";
             default -> "";
         };
     }

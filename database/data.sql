@@ -210,6 +210,7 @@ INSERT INTO `conversation` (`id`,`user_a`,`user_b`,`goods_id`,`want_title`,`crea
 ('V01','U01','U02','G04',NULL,'2026-10-12 13:52:00'),
 ('V02','U01','U03','G07',NULL,'2026-10-10 18:55:00'),
 ('V03','U01','U04',NULL,'求购：概率论与数理统计（浙大四版）','2026-10-12 12:40:00');
+UPDATE `conversation` SET want_id='W01' WHERE id='V03';
 
 INSERT INTO `message` (`conv_id`,`from_id`,`type`,`text`,`price`,`round`,`state`,`read_flag`,`created_at`) VALUES
 ('V01','U02','text','同学你好，iPad 还在的，95 新，原装盒和充电头都在',NULL,NULL,NULL,1,'2026-10-12 13:52:00'),
@@ -267,6 +268,9 @@ INSERT INTO `want` (`id`,`title`,`range_min`,`range_max`,`by_user_id`,`responder
 ('W02','求购：桌面显示器支架（单臂）',40.00,80.00,'U03',0,1,'2026-10-11 16:45:00'),
 ('W03','求购：自行车 U 型锁',10.00,30.00,'U05',5,0,'2026-10-06 09:30:00');
 
+UPDATE id_sequence SET last_number=(SELECT MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)) FROM want) WHERE prefix='W';
+UPDATE id_sequence SET last_number=(SELECT MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)) FROM conversation) WHERE prefix='V';
+
 -- ------------------------------------------------------------
 -- 举报种子（P20 / P21 管理端演示）
 --   R02 + R03 同指 G04：待办台合并为一条并显示被举报次数（S44）
@@ -278,3 +282,7 @@ INSERT INTO `report` (`id`,`reporter_id`,`target_type`,`target_id`,`reason`,`det
 ('R02','U05','goods','G04','offsitePay','卖家在私聊里让我加微信转账，不走平台托管','pending',DATE_SUB(NOW(), INTERVAL 31 MINUTE)),
 ('R03','U06','goods','G04','fake','描述说无磕碰，实拍图边框有明显磕痕','pending',DATE_SUB(NOW(), INTERVAL 9 MINUTE)),
 ('R04','U01','user','U03','harassment','在聊天中多次辱骂，拒绝正常沟通','pending',DATE_SUB(NOW(), INTERVAL 18 MINUTE));
+
+UPDATE id_sequence SET last_number=(SELECT MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)) FROM orders) WHERE prefix='O';
+UPDATE id_sequence SET last_number=(SELECT MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)) FROM goods) WHERE prefix='G';
+UPDATE id_sequence SET last_number=(SELECT COALESCE(MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)),0) FROM notification) WHERE prefix='N';

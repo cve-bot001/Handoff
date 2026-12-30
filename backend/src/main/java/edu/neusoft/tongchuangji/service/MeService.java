@@ -281,34 +281,32 @@ public class MeService {
                         rows.stream().map(MeRepository.WantRow::byUserId).collect(java.util.stream.Collectors.toSet()))
                 .stream().collect(java.util.stream.Collectors.toMap(UserRepository.UserRow::id, x -> x));
 
-        List<WantView> out = new ArrayList<>(rows.size());
-        for (MeRepository.WantRow w : rows) {
-            UserRepository.UserRow u = byUser.get(w.byUserId());
-            out.add(new WantView(w.id(), w.title(), w.rangeMin(), w.rangeMax(),
-                    rangeText(w.rangeMin(), w.rangeMax()),
-                    w.byUserId(), u == null ? "已注销用户" : u.nickname(),
-                    u == null ? "" : u.campus(), w.responders(), w.open(),
-                    Fmt.ago(w.createdAt()), userId != null && w.byUserId().equals(userId)));
-        }
-        return out;
+        return rows.stream().map(w -> wantView(w, byUser.get(w.byUserId()), userId)).toList();
     }
 
-    /** 发布求购。不自动匹配在售商品（Q05）—— 发出来只是让人看见、来搭话。 */
+    private WantView wantView(MeRepository.WantRow w, UserRepository.UserRow owner, String viewerId) {
+        return new WantView(w.id(), w.title(), w.description(), w.rangeMin(), w.rangeMax(),
+                Fmt.rangeText(w.rangeMin(), w.rangeMax()), w.byUserId(),
+                owner == null ? "已注销用户" : owner.nickname(), owner == null ? "" : owner.campus(),
+                w.responders(), w.open(), Fmt.ago(w.createdAt()), w.byUserId().equals(viewerId),
+                w.byUserId().equals(viewerId) && w.alertEnabled());
+    }
+
+    /** 只有用户确认才会发布，找物时输入的原句不写入求购。 */
     @Transactional
     public WantView createWant(String userId, Requests.PublishWant req) {
-        auth.requireVerified(userId);
+        UserRepository.UserRow owner = auth.requireVerified(userId);
 
-        java.math.BigDecimal lo = req.rangeMin();
-        java.math.BigDecimal hi = req.rangeMax();
+        BigDecimal lo = req.rangeMin();
+        BigDecimal hi = req.rangeMax();
         if (lo != null && hi != null && lo.compareTo(hi) > 0) {
             throw BizException.invalid("期望区间不成立：最低价不能高于最高价",
                     Map.of("range", "最低价不能高于最高价"));
         }
 
         String id = me.nextWantId();
-        me.insertWant(id, req.title().trim(), lo, hi, userId);
-        // 回读一次，保证返回的就是库里那一条（金额格式化、相对时间都由同一处生成）
-        return wants(userId).stream().filter(w -> w.id().equals(id)).findFirst()
+        me.insertWant(id, req.title(), req.description(), lo, hi, userId);
+        return me.findWant(id).map(w -> wantView(w, owner, userId))
                 .orElseThrow(() -> BizException.notFound("求购刚发布但没读到，请刷新重试"));
     }
 
@@ -316,7 +314,7 @@ public class MeService {
     @Transactional
     public WantView updateWant(String userId, String wantId, Requests.PublishWant req) {
         auth.requireVerified(userId);
-        MeRepository.WantRow w = me.findWant(wantId)
+        MeRepository.WantRow w = me.lockWant(wantId)
                 .orElseThrow(() -> BizException.notFound("这条求购不在了"));
         if (!w.byUserId().equals(userId)) {
             throw BizException.forbidden("只能编辑自己发布的求购");
@@ -330,7 +328,7 @@ public class MeService {
             throw BizException.invalid("期望区间不成立：最低价不能高于最高价",
                     Map.of("range", "最低价不能高于最高价"));
         }
-        int rows = me.updateWant(wantId, req.title().trim(), lo, hi);
+        int rows = me.updateWant(wantId, req.title(), req.description(), lo, hi);
         if (rows == 0) {
             throw BizException.conflict("这条求购状态已变化，请刷新后再试");
         }
@@ -341,7 +339,7 @@ public class MeService {
     /** 关闭自己的求购：只关不收，不改商品；重复关闭返回冲突 */
     @Transactional
     public WantView closeWant(String userId, String wantId) {
-        MeRepository.WantRow w = me.findWant(wantId)
+        MeRepository.WantRow w = me.lockWant(wantId)
                 .orElseThrow(() -> BizException.notFound("这条求购不在了"));
         if (!w.byUserId().equals(userId)) {
             throw BizException.forbidden("只能关闭自己发布的求购");
@@ -354,16 +352,20 @@ public class MeService {
                 .orElseThrow(() -> BizException.notFound("求购已关闭但没读到，请刷新重试"));
     }
 
-    private static String rangeText(BigDecimal lo, BigDecimal hi) {
-        if (lo == null && hi == null) {
-            return "价格面议";
+    @Transactional
+    public void changeWantStatus(String userId, String id, boolean open) {
+        MeRepository.WantRow want = me.lockWant(id)
+                .orElseThrow(() -> BizException.notFound("这条求购不在了"));
+        if (!userId.equals(want.byUserId())) {
+            throw BizException.forbidden("只能更改自己的求购状态");
         }
-        if (lo == null) {
-            return "≤ " + Fmt.money(hi);
+        if (want.open() == open) {
+            return;
         }
-        if (hi == null) {
-            return "≥ " + Fmt.money(lo);
+        if (open) {
+            auth.requireVerified(userId);
         }
-        return Fmt.money(lo) + " — " + Fmt.money(hi);
+        me.setWantOpen(id, userId, open);
     }
+
 }
