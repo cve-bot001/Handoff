@@ -2,13 +2,22 @@
 
 > 先读哪份、按什么顺序读，看这一页。所有文档都在 `docs/` 下，代码里的注释引用同名文档。
 
+## 当前交付
+
+- [分支与逐周回顾](reports/weekly-progress.md)按真实 Git 记录关联每周成果和验收项。
+- [发布检查与复测](reports/release-checks.md)记录环境、实测数据和边界。
+- [功能和界面演进](reports/feature-history.md)保留各轮开发中的详细说明。
+- [课程验收与双账号演示](reports/course-acceptance.md)覆盖入口、数据、约束、测试与协作记录。
+- [校园行情](design/pages/P24-校园行情.md)说明统计口径和日期切换。
+- [后续提案](design/after-class-proposal.md)单独记录候选名称和未上线的方向。
+
 ## 需求
 
 | 文档 | 内容 | 什么时候读 |
 | --- | --- | --- |
 | [background.md](requirements/background.md) | 项目背景、面向谁、两条产品铁律与本期范围 | 第一次接触项目 |
-| [user-stories.md](requirements/user-stories.md) | S01—S41 用户故事与验收要点 | 想知道「为什么要这个功能」 |
-| [open-questions.md](requirements/open-questions.md) | Q01—Q05 待确认问题与结论 | 想知道哪些事**明确不做** |
+| [user-stories.md](requirements/user-stories.md) | S01—S50 用户故事与验收要点 | 想知道「为什么要这个功能」 |
+| [open-questions.md](requirements/open-questions.md) | Q01—Q09 待确认问题与结论 | 想知道哪些事**明确不做** |
 
 ## 设计
 
@@ -21,7 +30,7 @@
 | [design-spec.md](design/design-spec.md) | 设计规范：间距、字阶、颜色、组件 |
 | [style-options.md](design/style-options.md) | 四套视觉方向与选型理由 |
 | [database.md](design/database.md) | 表结构与关系 |
-| [pages/](design/pages/) | P01—P22 逐页规格（22 份） |
+| [pages/](design/pages/) | 原页面规格与 P24 校园行情 |
 
 ## 接口与规范
 
