@@ -42,6 +42,12 @@
 - 发布与回跳修复的合并见 [9f328af](https://github.com/cve-bot001/Handoff/commit/9f328af060065b3bece0ece20cb40eb6892d752d)、[e1e8d24](https://github.com/cve-bot001/Handoff/commit/e1e8d24253ffbae82df1d1ead4bb0e0d0d44b621)。
 - 12 月 30 日将两条主线合流，见 [1db221d](https://github.com/cve-bot001/Handoff/commit/1db221dcfb62c0bedee19b50efa062b1b26cd987)。本轮功能分支 `feature/campus-market` 的提交未计入上表。后端与前端分别见 [fabe6e1](https://github.com/cve-bot001/Handoff/commit/fabe6e1b9789323b42eb840816655b7d73b592d2)、[af26b02](https://github.com/cve-bot001/Handoff/commit/af26b021123a9ade8aeb4aca2b847531218cfb9f)，测试与复测工具见 [b819ca3](https://github.com/cve-bot001/Handoff/commit/b819ca35ad82d2c4aef2ea7b8bd13cfc19c4856f)。结果见[发布检查](release-checks.md)。
 
+## 12 月 30 日交付与复测
+
+功能分支合并为 [20fb04e](https://github.com/cve-bot001/Handoff/commit/20fb04e92ab11cfe473eaab246e1d39017fe92be)。此时远端也已将同一版 `master` 并入 `develop`，见 [10e951c](https://github.com/cve-bot001/Handoff/commit/10e951ce7976a588e91d790a0088d744a16f43d7)。[29163b9](https://github.com/cve-bot001/Handoff/commit/29163b9cf065933355732eb4f4a35ae4dccea75d) 保留了两边的合并记录，文件与功能分支合并结果一致。可执行 `git diff --exit-code 20fb04e 29163b9` 复核。
+
+[首次集成构建](https://github.com/cve-bot001/Handoff/actions/runs/52663233909)通过后，WebKit 实测发现举报处置页的单选按钮宽度为零。[b92fb20](https://github.com/cve-bot001/Handoff/commit/b92fb208c738fee96d2e152b4fdea4f42a1b163b) 修正了按钮和校验提示。复测覆盖两种浏览器的管理端、求购、成交和行情，见[测试记录](release-checks.md)。这批变更由胡洋提交，周表仍保留原基线，完整统计请执行下方第二条命令。
+
 ## 从完整克隆复算
 
 ```sh

@@ -31,7 +31,7 @@ Follow `.editorconfig`. Use UTF-8, LF, a final newline, four spaces for Java, an
 
 Run `node --test tools/_check_demand.js` for recognition and `python3 tools/check_contract.py` for endpoint coverage. Add JUnit tests under `backend/src/test/java/`. No coverage percentage is enforced.
 
-Run `python3 tools/verify_all.py --reset-test-db --full` against a **dedicated test server, MySQL and Redis**. Each suite replaces test data in `tongchuangji` and clears `tcj:*`. Install Python `websockets`, Node `playwright-core` and Edge, or set `BROWSER_CHANNEL=chrome`. See [test setup](README.md#验证) for options.
+Run `python3 tools/verify_all.py --reset-test-db --full` against a **dedicated test server, MySQL and Redis**. Each suite replaces test data in `tongchuangji` and clears `tcj:*`. Install Python `websockets` and Node `playwright-core`. Tests default to Edge. Set `BROWSER_CHANNEL=chrome` or install WebKit with `npx playwright-core install webkit` and set `BROWSER_CHANNEL=webkit`. Run browsers sequentially when sharing databases. See [test setup](README.md#验证).
 
 Name focused checks `_check_<feature>.py` and `_check_<feature>_e2e.js`. Preserve seed distinctions such as U04’s `null` reputation and U05’s zero.
 

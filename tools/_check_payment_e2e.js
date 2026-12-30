@@ -3,10 +3,10 @@
  *
  * 前置：先复位数据库（tools/verify_all.py 的 reset_db），服务在 8081。
  * 用法：
- *   可用 BROWSER_CHANNEL=chrome 选择 Chrome，默认使用 Edge。
+ *   BROWSER_CHANNEL 可选 chrome 或 webkit，默认使用 Edge。
  *   node tools/_check_payment_e2e.js http://127.0.0.1:8081
  * ============================================================ */
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const path = require("path");
 const fs = require("fs");
 
@@ -35,7 +35,7 @@ async function login(page, phone) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
   const p = await ctx.newPage();
   p.on("pageerror", e => jsErrors.push("PAGEERROR " + e.message));

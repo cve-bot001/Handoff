@@ -1,6 +1,6 @@
 /* 求购双端回归。需要独立种子库，沿用项目的 playwright-core。 */
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const base = process.argv[2] || "http://127.0.0.1:8081";
 
 async function login(page, phone) {
@@ -16,7 +16,7 @@ async function visit(page, route, selector) {
 }
 
 async function run() {
-  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge" });
+  const browser = await launchBrowser();
   const errors = [];
   async function fresh(width, height) {
     const page = await browser.newPage({ viewport: { width, height } });
@@ -30,6 +30,8 @@ async function run() {
     await visit(buyer, "wants", "#need-text");
     const requests = [];
     buyer.on("request", r => requests.push([r.method(), r.url(), r.postData()]));
+    // 访客加载完页面后断网。只有主动查在售时，才允许带上识别出的条件。
+    await buyer.context().setOffline(true);
     await buyer.fill("#need-text", "显示器底座占满书桌，预算80元");
     await buyer.click('[data-act="need-suggest"]');
     assert.match(await buyer.innerText("#need-output"), /单臂显示器支架/);
@@ -38,10 +40,12 @@ async function run() {
     assert.match(await buyer.innerText(".need-budget"), /¥80/);
     await buyer.click('[data-mount="clip"]');
     assert.match(await buyer.innerText(".need-item"), /单臂显示器支架/);
-    await buyer.fill("#need-text", "宿舍衣柜塞不下了，预算 20-30 元");
+    const privateMarker = "LOCAL-ONLY-QX";
+    await buyer.fill("#need-text", "宿舍衣柜塞不下了，预算 20-30 元 " + privateMarker);
     await buyer.press("#need-text", "Enter");
     assert.match(await buyer.innerText("#need-output"), /折叠收纳箱/);
     assert.equal(requests.length, 0, "识别应当在浏览器本地完成");
+    await buyer.context().setOffline(false);
     await buyer.click('[data-act="need-search"]');
     await buyer.waitForSelector('.gcard[data-nav="#/goods/G05"]');
     assert.equal(await buyer.inputValue("#filter-q"), "收纳箱");
@@ -56,7 +60,10 @@ async function run() {
     await buyer.click('[data-act="need-clear"]');
     await buyer.waitForSelector('.gcard[data-nav="#/goods/G05"]');
     assert.equal(await buyer.locator(".need-active").count(), 0);
-    console.log("[PASS] 本地识别、主动搜索和在售商品结果");
+    assert.ok(!JSON.stringify(requests).includes(privateMarker), "原句不应发往服务器");
+    const storage = await buyer.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+    assert.ok(!storage.includes(privateMarker), "原句不应留在浏览器存储");
+    console.log("[PASS] 断网识别、私密原句不进入查询与存储、主动搜索和在售商品结果");
 
     await visit(buyer, "wants", "#need-text");
     await buyer.fill("#need-text", "随便看看");

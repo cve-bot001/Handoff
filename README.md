@@ -12,7 +12,7 @@
 | 移动端功能 | [页面与六项要求](docs/reports/course-acceptance.md#html5-移动应用开发)，包含双端操作、JS 表单、Canvas、ECharts 和实际接口 |
 | 实用性与创新 | [场景对照与反例](docs/reports/course-acceptance.md#java-web-的可验证改进)，从[竞品调研](docs/reports/market-research.md)追到功能源码和复测步骤 |
 | 数据与并发 | [实物报价事务](backend/src/main/java/edu/neusoft/tongchuangji/service/TradeOfferService.java)、[通知去重](backend/src/main/java/edu/neusoft/tongchuangji/repository/WantMatchRepository.java)、[六路并发检查](tools/_check_market.py) |
-| 发布与协作 | [逐套测试记录](docs/reports/integration-results.json)、[15 周产出与分支合并](docs/reports/weekly-progress.md)、[贡献指南](AGENTS.md) |
+| 发布与协作 | [Chrome 回归](docs/reports/integration-results.json)、[WebKit 回归](docs/reports/integration-webkit.json)、[15 周产出与分支合并](docs/reports/weekly-progress.md)、[贡献指南](AGENTS.md) |
 
 在完整克隆根目录用 Python 3.9+ 和 Node.js 22+ 执行以下只读检查。它们无需启动数据库。完整集成测试需要另外准备隔离实例，见[验证](#验证)。
 
@@ -85,7 +85,9 @@ export BROWSER_CHANNEL=chrome
 python3 tools/verify_all.py --reset-test-db --full --base http://127.0.0.1:8081
 ```
 
-只测 API 可加 `--api-only`。再启动一个共享测试库与 Redis 的实例，可加 `--second http://127.0.0.1:8082` 验证跨实例推送。测试会留下订单、通知、图片及截图，答辩请使用独立的演示环境。详细结果见[验收记录](docs/reports/course-acceptance.md)。
+在支持 Playwright WebKit 的环境中，可执行 `npx playwright-core install webkit`，再设 `export BROWSER_CHANNEL=webkit` 复跑相同脚本。双浏览器使用同一套测试库时请依次运行。切换引擎不会跳过触控、表单或交易断言。
+
+只测 API 可加 `--api-only`。再启动一个共享测试库与 Redis 的实例，可加 `--second http://127.0.0.1:8082` 验证跨实例推送。测试会留下订单、通知、图片及截图，答辩请使用独立的演示环境。详见[复测步骤](docs/reports/release-checks.md#如何复测)和[验收记录](docs/reports/course-acceptance.md)。
 
 ---
 

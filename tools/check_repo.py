@@ -11,7 +11,10 @@ from urllib.parse import unquote, urlsplit
 import check_contract
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORT = ROOT / "docs/reports/integration-results.json"
+REPORTS = {
+  "chrome": ROOT / "docs/reports/integration-results.json",
+  "webkit": ROOT / "docs/reports/integration-webkit.json",
+}
 
 
 def source_digest():
@@ -60,15 +63,18 @@ def main():
   subprocess.run(["node", "--test", "tools/_check_demand.js"], cwd=ROOT, check=True)
   subprocess.run(["node", "tools/evaluate_demand.js"], cwd=ROOT, check=True)
   if args.check_report:
-    data = json.loads(REPORT.read_text(encoding="utf-8"))
-    if data["sourceSha256"] != source_digest():
-      raise ValueError("集成测试记录与当前代码不同，请在独立测试环境重新执行完整回归")
     from verify_all import suites
     expected = suites(full=True, browser=True)
-    if (not data["secondInstance"] or [r["script"] for r in data["results"]] != expected
-        or any(r["exitCode"] != 0 for r in data["results"])):
-      raise ValueError("记录未覆盖全部双实例检查，或存在失败")
-    print(f"[PASS] 源码摘要与 {len(expected)} 套双实例集成测试记录相符，本次未重跑集成测试")
+    digest = source_digest()
+    for channel, path in REPORTS.items():
+      data = json.loads(path.read_text(encoding="utf-8"))
+      if data["sourceSha256"] != digest:
+        raise ValueError(f"{path.name} 与当前源码不同，请在独立测试环境重新执行完整回归")
+      if (data["browserChannel"] != channel or not data["secondInstance"]
+          or [r["script"] for r in data["results"]] != expected
+          or any(r["exitCode"] != 0 for r in data["results"])):
+        raise ValueError(f"{path.name} 的浏览器、套件或退出码不符合双实例完整回归要求")
+      print(f"[PASS] {channel} 的 {len(expected)} 套双实例记录与源码相符，本次未重跑集成测试")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 /* 双账号真实页面验证。使用独立的种子库，连接同一套 Spring Boot 服务。 */
 const assert = require("node:assert/strict");
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const fs = require("node:fs");
 const path = require("node:path");
 const base = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
@@ -330,7 +330,7 @@ async function checkPricing(buyer, seller) {
 }
 
 async function run() {
-  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge" });
+  const browser = await launchBrowser();
   try {
     await marketChecks(browser);
     const buyer = await open(browser, 390, "13812340000");

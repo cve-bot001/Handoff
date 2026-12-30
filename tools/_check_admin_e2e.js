@@ -3,10 +3,10 @@
  *
  * 前置：先复位数据库（tools/verify_all.py 的 reset_db），服务在 8081。
  * 用法：
- *   可用 BROWSER_CHANNEL=chrome 选择 Chrome，默认使用 Edge。
+ *   BROWSER_CHANNEL 可选 chrome 或 webkit，默认使用 Edge。
  *   node tools/_check_admin_e2e.js http://127.0.0.1:8081
  * ============================================================ */
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const path = require("path");
 const fs = require("fs");
 
@@ -35,7 +35,7 @@ async function login(page, phone) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  const browser = await launchBrowser();
   async function fresh(w = 1440, h = 920) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
     const page = await ctx.newPage();
@@ -81,6 +81,14 @@ async function login(page, phone) {
   await p.waitForTimeout(500);
   ok("驳回打开原因弹层（预设 4 项＋自定义）",
     (await p.locator('.modal input[name="rj"]').count()) === 5);
+  await p.check('input[name="rj"][value="__custom"]');
+  await p.click("#adm-rj-ok");
+  ok("其他原因留空时可见提示并聚焦输入框",
+    await p.isVisible("#adm-rj-err") && await p.isVisible("#adm-rj-custom:focus") &&
+    /至少 2 个字/.test(await p.innerText("#adm-rj-err")));
+  await p.locator('input[name="rj"]').first().check();
+  ok("切回预设原因后，收起自定义输入和提示",
+    await p.isHidden("#adm-rj-custom") && await p.isHidden("#adm-rj-err"));
   await p.click("#adm-rj-ok");
   await p.waitForTimeout(1500);
   const gTxt = await p.locator(".adm-col").first().innerText();
@@ -99,14 +107,18 @@ async function login(page, phone) {
     /举报信息/.test(await p.locator(".adm-col").first().innerText()) &&
     /被举报对象/.test(await p.locator(".adm-col").first().innerText()));
   ok("未选动作前提交按钮不可点", await p.locator("#adm-rs-ok").isDisabled());
+  const buttons = p.locator('input[name="adm-act"]');
+  ok("四个处置选项都有可见的单选按钮", await buttons.count() === 4 &&
+    await buttons.evaluateAll(items => items.every(el => el.offsetWidth >= 14 && el.offsetHeight >= 14)));
   await p.check('input[name="adm-act"][value="offShelf"]');
   await p.waitForTimeout(200);
   ok("选「下架商品」未填理由：提示需填理由且按钮仍不可点",
-    (await p.locator("#adm-rs-ok").isDisabled()) &&
+    (await p.locator("#adm-rs-ok").isDisabled()) && await p.isVisible("#adm-rs-reason-err") &&
     /至少 2 个字/.test(await p.locator("#adm-rs-reason-err").innerText()));
   await p.fill("#adm-rs-reason", "商品描述与实际不符，违规下架");
   await p.waitForTimeout(200);
-  ok("填写理由后提交按钮可点", !(await p.locator("#adm-rs-ok").isDisabled()));
+  ok("填写理由后清除提示且提交按钮可点",
+    await p.isHidden("#adm-rs-reason-err") && await p.isEnabled("#adm-rs-ok"));
   await shot(p, "adm-03-report-handle");
   await p.click("#adm-rs-ok");
   await p.waitForTimeout(1600);

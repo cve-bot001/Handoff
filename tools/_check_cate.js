@@ -1,5 +1,5 @@
 /* 分类页专项：格子点进分类 / 标签直筛 / 求购格 / 计数 / 无 JS 异常 */
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const path = require("path");
 const BASE = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
 const OUT = path.join(process.env.SCREENSHOT_DIR || path.resolve(__dirname, "..", "artifacts/screenshots"), "cate");
@@ -7,7 +7,7 @@ let pass = 0, fail = 0;
 const ok = (n, c, d) => { if (c) { pass++; console.log("  [PASS] " + n + (d ? "  -> " + d : "")); } else { fail++; console.log("  [FAIL] " + n + (d ? "  -> " + d : "")); } };
 
 (async () => {
-  const b = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  const b = await launchBrowser();
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const p = await ctx.newPage();
   const errs = [];

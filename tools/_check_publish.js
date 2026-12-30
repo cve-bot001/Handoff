@@ -1,6 +1,6 @@
 /* 发布页改版专项：草稿不丢 / 分类联动 / 预览跟随 / 编辑预填
    用法：node tools/_check_publish.js http://127.0.0.1:8081 */
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const path = require("path");
 
 const BASE = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
@@ -12,7 +12,7 @@ function ok(name, cond, detail) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errs = [];

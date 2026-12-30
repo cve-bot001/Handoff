@@ -7,14 +7,13 @@
  *   发布校验红字点名、私聊与议价、个人中心四个页签、双端布局。
  * 顺带把每个关键画面截图落盘，供交付文档引用。
  *
- * 环境（本机专用）：playwright-core 装在 D:\.workbuddy\binaries\node\workspace，
- * 用 channel=msedge 走系统自带的 Edge，不下载浏览器。
+ * 使用仓库根目录可加载的 playwright-core。环境准备见 README。
  *
  * 用法：
- *   可用 BROWSER_CHANNEL=chrome 选择 Chrome，默认使用 Edge。
+ *   BROWSER_CHANNEL 可选 chrome 或 webkit，默认使用 Edge。
  *   node tools/e2e.js [base_url]
  * ============================================================ */
-const { chromium } = require("playwright-core");
+const { launchBrowser } = require("./_check_browser");
 const path = require("path");
 const fs = require("fs");
 
@@ -36,7 +35,7 @@ function ok(name, cond, detail) {
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
-  const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
+  const browser = await launchBrowser();
 
   async function fresh(w = 390, h = 844) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } });
@@ -415,6 +414,10 @@ function ok(name, cond, detail) {
     await p.click('[data-report="goods"]');
     await p.waitForTimeout(400);
     ok("商品详情能打开举报弹层", (await p.locator("#rp-detail").count()) === 1);
+    const reportReason = p.locator('input[name="rp"][value="other"]');
+    await reportReason.check();
+    ok("能点选举报原因，选中状态唯一", await reportReason.isChecked() &&
+      await p.locator('input[name="rp"]:checked').count() === 1);
     await p.click('[data-act="close-modal"]');
     await p.waitForTimeout(300);
   }
