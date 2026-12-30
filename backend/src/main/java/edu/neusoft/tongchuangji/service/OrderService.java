@@ -19,6 +19,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import java.math.BigDecimal;
 import java.security.SecureRandom;
@@ -43,6 +44,7 @@ public class OrderService {
 
     private final OrderRepository orders;
     private final PaymentRepository payments;
+    private final TradeOfferService trade;
     private final GoodsRepository goods;
     private final UserRepository users;
     private final AuthService auth;
@@ -61,7 +63,8 @@ public class OrderService {
 
     public OrderService(OrderRepository orders, PaymentRepository payments, GoodsRepository goods,
                         UserRepository users, AuthService auth, MeRepository me, RiskControl risk,
-                        OrderDelayQueue delayQueue, StringRedisTemplate redis) {
+                        OrderDelayQueue delayQueue, StringRedisTemplate redis, TradeOfferService trade) {
+        this.trade = trade;
         this.orders = orders;
         this.payments = payments;
         this.goods = goods;
@@ -75,7 +78,7 @@ public class OrderService {
 
     // ---------------- 下单 ----------------
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public OrderView create(String userId, Requests.CreateOrder req) {
         auth.requireVerified(userId);
 
@@ -87,7 +90,8 @@ public class OrderService {
         }
         LocalDateTime meetAt = parseMeetAt(req.meetAt());
 
-        GoodsRepository.GoodsRow g = goods.findById(req.goodsId())
+        BigDecimal deal = req.offerId() == null ? null : trade.checkout(userId, req.goodsId(), req.offerId());
+        GoodsRepository.GoodsRow g = goods.lockById(req.goodsId())
                 .orElseThrow(() -> BizException.notFound("这件商品不在了"));
         if (g.sellerId().equals(userId)) {
             throw BizException.badRequest("不能买自己发布的商品");
@@ -109,7 +113,8 @@ public class OrderService {
         }
 
         String id = orders.nextId();
-        orders.insert(id, g.id(), userId, g.sellerId(), "pendingPay", g.price(), place, meetAt);
+        orders.insert(id, g.id(), userId, g.sellerId(), "pendingPay", deal == null ? g.price() : deal, place, meetAt);
+        if (req.offerId() != null) trade.bind(req.offerId(), id);
         // 咨询数 +1，与「有人问过」的语义对齐
         goods.incAsks(g.id());
         // S41：有人下单时通知卖家
@@ -174,7 +179,7 @@ public class OrderService {
      */
     @Transactional
     public PayResult pay(String userId, String orderId, Requests.Pay req) {
-        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        OrderRepository.OrderRow o = lockParticipant(userId, orderId);
         if (!o.buyerId().equals(userId)) {
             throw BizException.forbidden("只有买家能付款");
         }
@@ -193,15 +198,8 @@ public class OrderService {
                 + String.format("%04d", RANDOM.nextInt(10000));
         BigDecimal amount = o.amount() == null ? BigDecimal.ZERO : o.amount();
 
-        boolean forcedFail = METHOD_MOCK_FAIL.equals(method);
-        // 另外留一条「自然失败」的口子：金额末两位是 99 就失败，方便演示非人为触发的失败
-        boolean tailFail = o.amount() != null
-                && o.amount().toPlainString().endsWith(".99");
-
-        if (forcedFail || tailFail) {
-            String reason = forcedFail
-                    ? "支付通道返回失败（演示入口触发）"
-                    : "银行卡余额不足，请更换支付方式";
+        if (METHOD_MOCK_FAIL.equals(method)) {
+            String reason = "支付通道返回失败（演示入口触发）";
             payments.insertFailed(requestNo, orderId, userId, method, amount, reason);
             orders.recordPayFailure(orderId, requestNo);
             return new PayResult(false, "支付没有成功，订单还是待付款", requestNo,
@@ -233,7 +231,7 @@ public class OrderService {
 
     @Transactional
     public OrderView confirm(String userId, String orderId) {
-        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        OrderRepository.OrderRow o = lockParticipant(userId, orderId);
         if (!"pendingMeet".equals(o.status()) && !"pendingReceive".equals(o.status())) {
             throw BizException.conflict("这笔订单当前是「" + Labels.orderStatus(o.status()) + "」，不能确认");
         }
@@ -252,6 +250,7 @@ public class OrderService {
             if (orders.settle(orderId)) {
                 // BR15：双方确认完成才把托管资金模拟放款给卖家
                 payments.markSettled(orderId);
+                orders.closeFulfilledWant(orderId);
                 // BR06：成交后商品进入「已售出」，不可再回退到在售
                 goods.markSoldOutIfReserved(o.goodsId());
                 // 延迟队列：订单已完成，撤掉面交超时任务
@@ -280,7 +279,7 @@ public class OrderService {
      */
     @Transactional
     public OrderView cancel(String userId, String orderId, Requests.Cancel req) {
-        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        OrderRepository.OrderRow o = lockParticipant(userId, orderId);
         if ("done".equals(o.status()) || "canceled".equals(o.status())) {
             throw BizException.conflict("这笔订单已经结束了");
         }
@@ -324,7 +323,7 @@ public class OrderService {
      */
     @Transactional
     public void remind(String userId, String orderId) {
-        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        OrderRepository.OrderRow o = lockParticipant(userId, orderId);
         boolean isBuyer = o.buyerId().equals(userId);
         String target;
         String what;
@@ -368,7 +367,7 @@ public class OrderService {
      */
     @Transactional
     public OrderView review(String userId, String orderId, Requests.Review req) {
-        OrderRepository.OrderRow o = requireParticipant(userId, orderId);
+        OrderRepository.OrderRow o = lockParticipant(userId, orderId);
         if (!"done".equals(o.status())) {
             throw BizException.conflict("订单完成后才能评价");
         }
@@ -417,10 +416,18 @@ public class OrderService {
                 .toList();
     }
 
+    /** 修改前先锁定订单，双方同时确认时，后到的事务能看到前一方最新的确认结果。 */
+    private OrderRepository.OrderRow lockParticipant(String userId, String orderId) {
+        return checkParticipant(userId, orders.lockById(orderId));
+    }
+
     /** 只有买卖双方能看这笔订单；猜编号也读不到别人的单子 */
     private OrderRepository.OrderRow requireParticipant(String userId, String orderId) {
-        OrderRepository.OrderRow o = orders.findById(orderId)
-                .orElseThrow(() -> BizException.notFound("这笔订单不在了"));
+        return checkParticipant(userId, orders.findById(orderId));
+    }
+
+    private OrderRepository.OrderRow checkParticipant(String userId, java.util.Optional<OrderRepository.OrderRow> row) {
+        OrderRepository.OrderRow o = row.orElseThrow(() -> BizException.notFound("这笔订单不在了"));
         if (!o.buyerId().equals(userId) && !o.sellerId().equals(userId)) {
             throw BizException.forbidden("这不是你的订单");
         }

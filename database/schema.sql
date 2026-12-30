@@ -102,6 +102,7 @@ CREATE TABLE `goods` (
   `off_shelf_at` DATETIME     NULL COMMENT '下架时间（曾下架徽章用）',
   `audit_note`  VARCHAR(200)  NULL COMMENT '审核/风控备注：风控命中原因或审核驳回理由',
   `created_at`  DATETIME      NOT NULL,
+  `revision` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT '编辑、上下架或占用时递增，使旧报价失效',
   PRIMARY KEY (`id`),
   KEY `idx_goods_cat_status` (`cat_id`,`status`),
   KEY `idx_goods_seller` (`seller_id`)
@@ -146,6 +147,7 @@ CREATE TABLE `orders` (
   `settled_at`    DATETIME      NULL COMMENT '模拟放款给卖家时间（BR15）',
   `created_at`    DATETIME      NOT NULL,
   PRIMARY KEY (`id`),
+  KEY `idx_orders_market` (`status`,`settled_at`),
   KEY `idx_orders_buyer` (`buyer_id`,`status`),
   KEY `idx_orders_seller` (`seller_id`,`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单';
@@ -183,9 +185,11 @@ CREATE TABLE `conversation` (
   `user_a`     VARCHAR(8)  NOT NULL COMMENT '字典序较小的一方',
   `user_b`     VARCHAR(8)  NOT NULL COMMENT '字典序较大的一方',
   `goods_id`   VARCHAR(8)  NULL COMMENT '围绕的商品；求购场景为空',
+  `want_id`    VARCHAR(8)  NULL COMMENT '求购编号，同一对同学按求购分别开聊',
   `want_title` VARCHAR(120) NULL COMMENT '求购话题（无商品时）',
   `created_at` DATETIME    NOT NULL,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_conv_want_pair` (`want_id`,`user_a`,`user_b`),
   KEY `idx_conv_a` (`user_a`),
   KEY `idx_conv_b` (`user_b`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话';
@@ -316,16 +320,77 @@ DROP TABLE IF EXISTS `want`;
 CREATE TABLE `want` (
   `id`         VARCHAR(8)   NOT NULL COMMENT '求购编号 W01…',
   `title`      VARCHAR(120) NOT NULL,
+  `description` VARCHAR(200) NULL COMMENT '用户确认公开的补充说明',
   `range_min`  DECIMAL(10,2) NULL COMMENT '期望价下限',
   `range_max`  DECIMAL(10,2) NULL COMMENT '期望价上限',
   `by_user_id` VARCHAR(8)   NOT NULL,
   `responders` INT          NOT NULL DEFAULT 0 COMMENT '响应人数',
   `is_open`    TINYINT(1)   NOT NULL DEFAULT 1,
+  `alert_enabled` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '本人主动订阅同校区到货提醒',
   `created_at` DATETIME     NOT NULL,
+  `revision` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT '编辑、上下架或占用时递增，使旧报价失效',
+  KEY idx_want_watch (alert_enabled,is_open),
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='求购（不做自动匹配，Q05）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='公开求购（自愿订阅，人工联系）';
+
+-- 每个前缀一行，事务内分配编号，保留已有的 W01、V01 格式。
+DROP TABLE IF EXISTS id_sequence;
+CREATE TABLE id_sequence (
+  prefix CHAR(1) PRIMARY KEY,
+  last_number INT UNSIGNED NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='业务编号';
+INSERT INTO id_sequence VALUES ('W',0),('V',0),('O',0),('G',0),('N',0);
 
 -- ------------------------------------------------------------
 -- 七、登录验证码（原 S02）—— 已整体移除（cave 2026-10-19）。
 --    登录只留手机号＋密码与注册；验证码通道（表、接口、前端页签）一并下线。
 -- ------------------------------------------------------------
+
+-- 八、实拍图瑕疵。坐标为相对原图宽、高的万分比，换设备仍落在原处。
+DROP TABLE IF EXISTS goods_marker;
+CREATE TABLE goods_marker (
+  goods_id VARCHAR(8) NOT NULL,
+  image_url VARCHAR(255) NOT NULL,
+  position_no TINYINT UNSIGNED NOT NULL,
+  x INT UNSIGNED NOT NULL,
+  y INT UNSIGNED NOT NULL,
+  note VARCHAR(80) NOT NULL,
+  PRIMARY KEY (goods_id,position_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='商品瑕疵标注';
+
+-- 九、一次性议价凭据。价格存在原消息中，不接受前端改写成交价。
+DROP TABLE IF EXISTS trade_offer;
+CREATE TABLE trade_offer (
+  message_id BIGINT NOT NULL,
+  goods_id VARCHAR(8) NOT NULL,
+  goods_revision INT UNSIGNED NOT NULL,
+  goods_title VARCHAR(120) NOT NULL,
+  buyer_id VARCHAR(8) NOT NULL,
+  seller_id VARCHAR(8) NOT NULL,
+  want_id VARCHAR(8) NULL,
+  want_revision INT UNSIGNED NULL,
+  expires_at DATETIME NOT NULL,
+  order_id VARCHAR(8) NULL,
+  PRIMARY KEY (message_id),
+  UNIQUE KEY uk_offer_order (order_id),
+  KEY idx_offer_want (want_id,order_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='会话报价关联商品与订单';
+
+DROP TABLE IF EXISTS want_alert_seen;
+CREATE TABLE want_alert_seen (
+  user_id VARCHAR(8) NOT NULL,
+  goods_id VARCHAR(8) NOT NULL,
+  want_id VARCHAR(8) NOT NULL,
+  notified TINYINT(1) NOT NULL COMMENT '0=开启订阅时已在售，1=已写入到货通知',
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (user_id,goods_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='同一用户对同一商品只提醒一次';
+
+DROP TABLE IF EXISTS goods_upload;
+CREATE TABLE goods_upload (
+  file_name VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  user_id VARCHAR(8) NOT NULL,
+  created_at DATETIME NOT NULL,
+  PRIMARY KEY (file_name),
+  KEY idx_upload_owner (user_id,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='上传文件归属，原图保存在文件系统';

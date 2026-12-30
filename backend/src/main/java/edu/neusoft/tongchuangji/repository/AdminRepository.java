@@ -124,19 +124,19 @@ public class AdminRepository {
 
     /** 审核通过：有图 → 直接回在售 */
     public int approveToOnSale(String id) {
-        return jdbc.update("UPDATE goods SET status='onSale', audit_note=NULL, photo_left=NULL, "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='onSale', audit_note=NULL, photo_left=NULL, "
                 + "off_shelf_at=NULL WHERE id=? AND status='pendingReview'", id);
     }
 
     /** 审核通过：无图 → 回待补图，72 小时从审核通过这一刻重新计时（不然按发布时间算早就超时了） */
     public int approveToNeedPhoto(String id) {
-        return jdbc.update("UPDATE goods SET status='needPhoto', audit_note=NULL, photo_left=72, "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='needPhoto', audit_note=NULL, photo_left=72, "
                 + "created_at=NOW(), off_shelf_at=NULL WHERE id=? AND status='pendingReview'", id);
     }
 
     /** 审核驳回：落已下架并记下驳回原因（卖家能在「我的发布」看到） */
     public int rejectPendingGoods(String id, String note) {
-        return jdbc.update("UPDATE goods SET status='offShelf', off_shelf_at=NOW(), audit_note=?, photo_left=NULL "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='offShelf', off_shelf_at=NOW(), audit_note=?, photo_left=NULL "
                 + "WHERE id=? AND status='pendingReview'", note, id);
     }
 
@@ -144,7 +144,7 @@ public class AdminRepository {
 
     /** 管理员下架商品（带前置状态：已售出/已删除不能下架） */
     public int adminOffShelfGoods(String id, String note) {
-        return jdbc.update("UPDATE goods SET status='offShelf', off_shelf_at=NOW(), audit_note=? "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='offShelf', off_shelf_at=NOW(), audit_note=? "
                 + "WHERE id=? AND status NOT IN ('soldOut','deleted')", note, id);
     }
 
@@ -160,7 +160,7 @@ public class AdminRepository {
 
     /** 封禁生效时名下在售/待补图/待审核商品一并下架；已售出与已删除的不动（BR17） */
     public int offShelfAllGoods(String userId) {
-        return jdbc.update("UPDATE goods SET status='offShelf', off_shelf_at=NOW() "
+        return jdbc.update("UPDATE goods SET revision=revision+1, status='offShelf', off_shelf_at=NOW() "
                 + "WHERE seller_id=? AND status NOT IN ('soldOut','deleted')", userId);
     }
 

@@ -1,13 +1,13 @@
 /* 详情页专项：图集结构 / 操作条落位 / 返回键 / 双端 */
 const { chromium } = require("playwright-core");
 const path = require("path");
-const BASE = "http://127.0.0.1:8081";
-const OUT = path.resolve(__dirname, "..", "artifacts/screenshots", "detail");
+const BASE = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
+const OUT = path.join(process.env.SCREENSHOT_DIR || path.resolve(__dirname, "..", "artifacts/screenshots"), "detail");
 let pass = 0, fail = 0;
 const ok = (n, c, d) => { if (c) { pass++; console.log("  [PASS] " + n + (d ? "  -> " + d : "")); } else { fail++; console.log("  [FAIL] " + n + (d ? "  -> " + d : "")); } };
 
 (async () => {
-  const b = await chromium.launch({ channel: "msedge", headless: true });
+  const b = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
   const errs = [];
 
   /* ---------------- 桌面 ---------------- */
@@ -95,7 +95,7 @@ const ok = (n, c, d) => { if (c) { pass++; console.log("  [PASS] " + n + (d ? " 
     mst.barBtns + " 个按钮");
 
   ok("全程没有 JS 异常", errs.length === 0, errs.join(" | "));
-  b.close().catch(() => {});   // 不 await：部分环境 close 会挂住
+  await b.close();
   console.log("\n详情页专项：" + pass + " 通过，" + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error("脚本异常：" + e.message); process.exit(2); });

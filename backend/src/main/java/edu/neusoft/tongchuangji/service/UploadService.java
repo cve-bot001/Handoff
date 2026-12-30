@@ -1,6 +1,7 @@
 package edu.neusoft.tongchuangji.service;
 
 import edu.neusoft.tongchuangji.common.BizException;
+import edu.neusoft.tongchuangji.repository.UploadRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -8,9 +9,8 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Map;
-import java.util.Set;
+import java.util.HexFormat;
 import java.util.UUID;
 
 /**
@@ -38,15 +38,34 @@ public class UploadService {
     private static final long MAX_BYTES = 5L * 1024 * 1024;
 
     private final AuthService auth;
+    private final UploadRepository uploads;
 
     @Value("${app.upload.dir:uploads/g}")
     private String uploadDir;
 
-    public UploadService(AuthService auth) {
+    public UploadService(AuthService auth, UploadRepository uploads) {
         this.auth = auth;
+        this.uploads = uploads;
     }
 
     public record Uploaded(String url, String fileName, long size) {
+    }
+
+    /** 旧商品自身已存的路径在 GoodsService 单独保留。新引用须有文件且归发布者所有。 */
+    public boolean owns(String userId, String url) {
+        String name = url.substring("/uploads/g/".length());
+        return uploads.ownedBy(name, userId)
+                && Files.isRegularFile(Path.of(uploadDir, name), java.nio.file.LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private boolean hasSignature(byte[] header, String ext) {
+        String hex = HexFormat.of().formatHex(header);
+        return switch (ext) {
+            case ".png" -> hex.startsWith("89504e470d0a1a0a");
+            case ".jpg" -> hex.startsWith("ffd8ff");
+            case ".webp" -> hex.length() >= 24 && hex.startsWith("52494646") && hex.startsWith("57454250", 16);
+            default -> false;
+        };
     }
 
     public Uploaded save(String userId, MultipartFile file) {
@@ -58,14 +77,13 @@ public class UploadService {
         if (file.getSize() > MAX_BYTES) {
             throw BizException.badRequest("图片不能超过 5MB");
         }
-        String ext = ALLOWED.get(file.getContentType());
+        String ext = file.getContentType() == null ? null : ALLOWED.get(file.getContentType());
         if (ext == null) {
             throw BizException.badRequest("只支持 JPG / PNG / WebP 格式的图片");
         }
         // 扩展名与文件名对不上也拒：伪装成 .jpg 的脚本别想过
         String original = file.getOriginalFilename() == null ? "" : file.getOriginalFilename().toLowerCase();
-        if (!(original.endsWith(".jpg") || original.endsWith(".jpeg")
-                || original.endsWith(".png") || original.endsWith(".webp"))) {
+        if (!original.endsWith(ext) && !(".jpg".equals(ext) && original.endsWith(".jpeg"))) {
             throw BizException.badRequest("图片文件名不对，请重新选择");
         }
 
@@ -78,8 +96,19 @@ public class UploadService {
             if (!target.startsWith(Path.of(uploadDir).normalize())) {
                 throw BizException.badRequest("保存位置不合法");
             }
-            try (var in = file.getInputStream()) {
-                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            try (var in = new java.io.BufferedInputStream(file.getInputStream())) {
+                in.mark(12);
+                if (!hasSignature(in.readNBytes(12), ext)) {
+                    throw BizException.badRequest("图片格式与内容不一致，请重新选择");
+                }
+                in.reset();
+                Files.copy(in, target);
+            }
+            try {
+                uploads.record(name, userId);
+            } catch (RuntimeException ex) {
+                Files.deleteIfExists(target);
+                throw ex;
             }
             return new Uploaded("/uploads/g/" + name, name, file.getSize());
         } catch (IOException e) {

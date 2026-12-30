@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import sys
+from check_photo import upload
 import threading
 import time
 import urllib.error
@@ -128,7 +129,7 @@ ok("管理员 A01 登录 200", st == 200 and (d(p) or {}).get("id") == "A01", st
 # ============================================================
 print("\n[1] 平台审核闭环：风控命中 → 待审核 → 通过 / 驳回 → 修改复审")
 st, p = publish(u1, "高数论文代写包过", "CAT-BOOK", "高数", 30,
-                "专业代写，保证包过，先付定金", ["/uploads/g/test-a.jpg"])
+                "专业代写，保证包过，先付定金", [upload(u1, BASE)])
 g1 = (d(p) or {}).get("card") or {}
 gid1 = g1.get("id")
 ok("发布命中违规词 → pendingReview 且带风控原因",
@@ -160,8 +161,9 @@ ok("通过后商品出现在公开搜索（上架展示）",
    (d(p) or {}).get("total"))
 
 # 驳回 → 修改 → 自动重新送审 → 再通过
+tablet_image = upload(u1, BASE)
 st, p = publish(u1, "平板电脑白菜价出", "CAT-DIGI", "平板", 1,
-                "正常描述，价格异常低应该进审核", ["/uploads/g/test-b.jpg"])
+                "正常描述，价格异常低应该进审核", [tablet_image])
 g2 = (d(p) or {}).get("card") or {}
 gid2 = g2.get("id")
 ok("异常低价发布 → pendingReview 且原因含价格显著低于同类",
@@ -183,7 +185,7 @@ ok("被驳回商品不在公开搜索", st == 200 and all(x.get("id") != gid2 fo
 
 st, p = call(u1, "PUT", "/api/goods/%s" % gid2, {
     "title": "平板电脑低价转让", "tag": "平板", "price": 800,
-    "description": "自用平板成色良好，有实物图，可当面验货", "images": ["/uploads/g/test-b.jpg"], "fields": {}})
+    "description": "自用平板成色良好，有实物图，可当面验货", "images": [tablet_image], "fields": {}})
 e2 = (d(p) or {}).get("card") or {}
 ok("卖家修改被驳回商品 → 自动重新进入待审核（驳回→修改→复审闭环）",
    st == 200 and e2.get("status") == "pendingReview" and "修改后待重新审核" in (e2.get("auditNote") or ""),
@@ -200,7 +202,7 @@ ok("复审通过后商品出现在公开搜索", st == 200 and any(x.get("id") =
 
 # 正常商品直接上架 / 下架 / 重新上架
 st, p = publish(u1, "考研数学复习全书", "CAT-BOOK", "考研", 40,
-                "复习全书九成新，少量笔记，可面交", ["/uploads/g/test-c.jpg"])
+                "复习全书九成新，少量笔记，可面交", [upload(u1, BASE)])
 g3 = (d(p) or {}).get("card") or {}
 gid3 = g3.get("id")
 ok("正常商品（有图）直接 onSale", st == 200 and g3.get("status") == "onSale", (st, g3.get("status")))
@@ -255,7 +257,7 @@ ok("取消后商品释放回在售", st == 200 and (d(p) or {}).get("card", {}).
 
 # 并发 4 人抢同一件
 st, p = publish(u1, "宿舍护眼台灯", "CAT-DORM", "小家电", 35,
-                "宿舍护眼台灯，九成新，功能正常，可当面验货", ["/uploads/g/test-d.jpg"])
+                "宿舍护眼台灯，九成新，功能正常，可当面验货", [upload(u1, BASE)])
 g4 = (d(p) or {}).get("card") or {}
 gid4 = g4.get("id")
 ok("并发测试商品上架成功", st == 200 and g4.get("status") == "onSale", (st, g4.get("status")))
@@ -344,7 +346,7 @@ ok("卖家「我的发布」里该商品状态为 soldOut（已售出）",
 # ============================================================
 print("\n[4] BR10：待面交超过约定面交时间 24 小时双方未确认 → 自动取消 + 模拟退款")
 st, p = publish(u1, "宿舍收纳小推车", "CAT-DORM", "收纳", 28,
-                "宿舍收纳小推车，九成新，功能正常，可当面验货", ["/uploads/g/test-e.jpg"])
+                "宿舍收纳小推车，九成新，功能正常，可当面验货", [upload(u1, BASE)])
 g5 = (d(p) or {}).get("card") or {}
 gid5 = g5.get("id")
 st, p = call(u2, "POST", "/api/orders", {"goodsId": gid5, "meetPlace": "六号楼楼下", "meetAt": MEET_AT})

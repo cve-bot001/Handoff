@@ -1,13 +1,13 @@
 /* 分类页专项：格子点进分类 / 标签直筛 / 求购格 / 计数 / 无 JS 异常 */
 const { chromium } = require("playwright-core");
 const path = require("path");
-const BASE = "http://127.0.0.1:8081";
-const OUT = path.resolve(__dirname, "..", "artifacts/screenshots", "cate");
+const BASE = (process.argv[2] || "http://127.0.0.1:8081").replace(/\/$/, "");
+const OUT = path.join(process.env.SCREENSHOT_DIR || path.resolve(__dirname, "..", "artifacts/screenshots"), "cate");
 let pass = 0, fail = 0;
 const ok = (n, c, d) => { if (c) { pass++; console.log("  [PASS] " + n + (d ? "  -> " + d : "")); } else { fail++; console.log("  [FAIL] " + n + (d ? "  -> " + d : "")); } };
 
 (async () => {
-  const b = await chromium.launch({ channel: "msedge", headless: true });
+  const b = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || "msedge", headless: true });
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const p = await ctx.newPage();
   const errs = [];
@@ -54,7 +54,7 @@ const ok = (n, c, d) => { if (c) { pass++; console.log("  [PASS] " + n + (d ? " 
   ok("跳到求购广场", (await p.evaluate(() => location.hash)) === "#/wants", await p.evaluate(() => location.hash));
 
   ok("全程没有 JS 异常", errs.length === 0, errs.join(" | "));
-  b.close().catch(() => {});   // 不 await：部分环境 close 会挂住
+  await b.close();
   console.log("\n分类页专项：" + pass + " 通过，" + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error("脚本异常：" + e.message); process.exit(2); });

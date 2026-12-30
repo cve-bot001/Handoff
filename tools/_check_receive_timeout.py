@@ -15,10 +15,9 @@
 前置：MySQL + Redis + 后端已起（建议按 _run_jar2.py 的短扫描参数启动）。跑完请复位数据库。
 用法：python tools/_check_receive_timeout.py [base_url]
 """
-import os
 import http.cookiejar
 import json
-import subprocess
+from check_env import mysql, redis_cli
 import sys
 import time
 import urllib.error
@@ -27,10 +26,6 @@ from datetime import datetime, timedelta
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/")
 MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
-MYSQL = r"D:\php\phpstudy\phpstudy_pro\Extensions\MySQL5.7.26\bin\mysql.exe"
-DOCKER = r"D:\Docker\Docker\resources\bin\docker.EXE"
-REDIS_CLI = r"D:\Document\班级\作业\javaweb\第三周\同窗集-校园二手交易平台\系统实现\artifacts\redis\redis-cli.exe"
-DB = "tongchuangji"
 
 ok_count = 0
 fail_count = 0
@@ -77,21 +72,6 @@ def login(phone):
     if st != 200:
         raise RuntimeError("login %s failed: %s %s" % (phone, st, res))
     return op
-
-
-def mysql(sql):
-    r = subprocess.run([MYSQL, "-uroot", "-proot", "-N", "-B", DB, "-e", sql],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return (r.stdout or "").strip()
-
-
-def redis_cli(*args):
-    if os.path.exists(REDIS_CLI):
-        cmd = [REDIS_CLI, *args]
-    else:
-        cmd = [DOCKER, "exec", "tcj-redis", "redis-cli", *args]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return (r.stdout or "").strip()
 
 
 def wait_status(op, oid, expect, timeout=30):

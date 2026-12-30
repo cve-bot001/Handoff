@@ -68,6 +68,24 @@
   </dependencies>
 
   <build>
+    <!-- 开发时优先读工作区。交付时 jar 自带页面、图片和本地依赖。 -->
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+        <excludes>
+          <exclude>application-local.*</exclude>
+        </excludes>
+      </resource>
+      <resource>
+        <directory>${project.basedir}/../frontend</directory>
+        <targetPath>static</targetPath>
+        <filtering>false</filtering>
+        <excludes>
+          <exclude>**/.DS_Store</exclude>
+          <exclude>**/*.map</exclude>
+        </excludes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.springframework.boot</groupId>

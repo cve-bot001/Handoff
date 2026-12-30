@@ -32,8 +32,10 @@ public class OrderRepository {
     private static final RowMapper<OrderRow> MAPPER = OrderRepository::map;
 
     private final JdbcTemplate jdbc;
+    private final IdSequence ids;
 
-    public OrderRepository(JdbcTemplate jdbc) {
+    public OrderRepository(JdbcTemplate jdbc, IdSequence ids) {
+        this.ids = ids;
         this.jdbc = jdbc;
     }
 
@@ -54,6 +56,11 @@ public class OrderRepository {
 
     public Optional<OrderRow> findById(String id) {
         List<OrderRow> rows = jdbc.query("SELECT " + COLS + " FROM orders WHERE id=?", MAPPER, id);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    public Optional<OrderRow> lockById(String id) {
+        List<OrderRow> rows = jdbc.query("SELECT " + COLS + " FROM orders WHERE id=? FOR UPDATE", MAPPER, id);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
@@ -80,9 +87,7 @@ public class OrderRepository {
     }
 
     public String nextId() {
-        Integer max = jdbc.queryForObject(
-                "SELECT COALESCE(MAX(CAST(SUBSTRING(id,2) AS UNSIGNED)),0)+1 FROM orders", Integer.class);
-        return String.format("O%02d", max == null ? 1 : max);
+        return ids.next("O");
     }
 
     public void insert(String id, String goodsId, String buyerId, String sellerId,
@@ -135,6 +140,15 @@ public class OrderRepository {
     public boolean settle(String id) {
         return jdbc.update("UPDATE orders SET status='done', settled_at=NOW() "
                 + "WHERE id=? AND status IN ('pendingMeet','pendingReceive')", id) == 1;
+    }
+
+    /** 仅对按报价买到的实物收尾。不同意向、取消的订单和后来修改过的求购均不受影响。 */
+    public void closeFulfilledWant(String orderId) {
+        jdbc.update("""
+                UPDATE want w JOIN trade_offer a ON a.want_id=w.id
+                   SET w.is_open=0,w.alert_enabled=0,w.revision=w.revision+1
+                 WHERE a.order_id=? AND w.is_open=1 AND w.revision=a.want_revision
+                """, orderId);
     }
 
     /** 取消：只允许在「待付款 / 待面交（双方均未确认）」时取消；待收货之后不允许直接取消（S43） */

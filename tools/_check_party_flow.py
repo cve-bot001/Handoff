@@ -10,19 +10,15 @@
 前置：MySQL + Redis + 后端已起；跑完请复位数据库。
 用法：python tools/_check_party_flow.py [base_url]
 """
-import os
 import http.cookiejar
 import json
-import subprocess
+from check_env import mysql, clear_test_keys
 import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8081").rstrip("/")
-MYSQL = r"D:\php\phpstudy\phpstudy_pro\Extensions\MySQL5.7.26\bin\mysql.exe"
-REDIS_CLI = r"D:\Document\班级\作业\javaweb\第三周\同窗集-校园二手交易平台\系统实现\artifacts\redis\redis-cli.exe"
-DB = "tongchuangji"
 MEET_AT = (datetime.now() + timedelta(hours=3)).strftime("%Y-%m-%d %H:%M")
 
 ok_count = 0
@@ -70,24 +66,13 @@ def login(op, phone):
         raise RuntimeError("login %s failed: %s %s" % (phone, st, res))
 
 
-def mysql(sql):
-    r = subprocess.run([MYSQL, "-uroot", "-proot", "-N", "-B", DB, "-e", sql],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return (r.stdout or "").strip()
-
-
 def text_of(res):
     return json.dumps(res, ensure_ascii=False)
 
 
 def clear_remind_keys():
     """提醒冷却键在 Redis，不随数据库复位清除；每次跑前先清掉避免假失败。"""
-    if not os.path.exists(REDIS_CLI):
-        return
-    r = subprocess.run([REDIS_CLI, "KEYS", "tcj:remind:*"], capture_output=True, text=True)
-    keys = [k.strip() for k in (r.stdout or "").splitlines() if k.strip()]
-    if keys:
-        subprocess.run([REDIS_CLI, "DEL"] + keys, capture_output=True, text=True)
+    clear_test_keys("tcj:remind:*")
 
 
 def main():

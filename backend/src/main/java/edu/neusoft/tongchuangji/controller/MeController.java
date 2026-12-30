@@ -143,6 +143,14 @@ public class MeController {
         return ApiResponse.ok(me.createWant(SessionUtil.currentUserId(session), req));
     }
 
+    @PutMapping("/wants/{id}/status")
+    public ApiResponse<Void> changeWantStatus(@PathVariable String id,
+                                               @Valid @RequestBody Requests.WantStatus req,
+                                               HttpSession session) {
+        me.changeWantStatus(SessionUtil.currentUserId(session), id, req.open());
+        return ApiResponse.ok();
+    }
+
     /** 编辑自己的求购：仅发布者、进行中 */
     @PutMapping("/wants/{id}")
     public ApiResponse<WantView> updateWant(@PathVariable String id,

@@ -1,6 +1,8 @@
 package edu.neusoft.tongchuangji.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -62,6 +64,7 @@ public final class Requests {
 
             @NotNull(message = "请填价格")
             @DecimalMin(value = "0", message = "价格不能是负数（0 元赠送请填 0）")
+            @Digits(integer = 8, fraction = 2, message = "价格最多 8 位整数、2 位小数")
             BigDecimal price,
 
             @NotBlank(message = "请写一句商品描述")
@@ -72,6 +75,8 @@ public final class Requests {
 
             /** 实拍图：先调 /api/uploads 拿到 url 再随发布提交；≤3 张，可不传（走 BR07 待补图） */
             java.util.List<String> images,
+            @Size(max = 9, message = "每件商品最多 9 处标注")
+            java.util.List<@NotNull @Valid PhotoMarker> markers,
             Map<String, String> fields) {
     }
 
@@ -89,6 +94,7 @@ public final class Requests {
 
             @NotNull(message = "请填价格")
             @DecimalMin(value = "0", message = "价格不能是负数（0 元赠送请填 0）")
+            @Digits(integer = 8, fraction = 2, message = "价格最多 8 位整数、2 位小数")
             BigDecimal price,
 
             @NotBlank(message = "请写一句商品描述")
@@ -101,6 +107,8 @@ public final class Requests {
              * 非空  = 覆盖整组图片（仍受 ≤3 张约束）
              */
             java.util.List<String> images,
+            @Size(max = 9, message = "每件商品最多 9 处标注")
+            java.util.List<@NotNull @Valid PhotoMarker> markers,
             Map<String, String> fields) {
     }
 
@@ -110,10 +118,23 @@ public final class Requests {
             String text) {
     }
 
+    public record AddImages(@NotNull @Size(min = 1, max = 3)
+                            java.util.List<@NotBlank @Size(max = 255) String> images) {
+    }
+
+    public record PhotoMarker(
+            @NotBlank @Size(max = 255) String imageUrl,
+            @NotNull @Min(0) @Max(10000) Integer x,
+            @NotNull @Min(0) @Max(10000) Integer y,
+            @NotBlank(message = "请注明瑕疵情况") @Size(max = 80, message = "瑕疵说明最多 80 字") String note) {
+    }
+
     public record Bargain(
             @NotNull(message = "请填你的出价")
             @DecimalMin(value = "0", message = "出价不能是负数")
-            BigDecimal price) {
+            @Digits(integer = 8, fraction = 2, message = "出价最多 8 位整数、2 位小数")
+            BigDecimal price,
+            @Size(max = 8) String goodsId) {
     }
 
     /** 发起会话：商品详情传 goodsId；求购广场传 wantId。两者至少有一个。 */
@@ -130,7 +151,8 @@ public final class Requests {
 
             @NotBlank(message = "请选择面交时间")
             @Size(max = 32, message = "面交时间格式不对")
-            String meetAt) {
+            String meetAt,
+            @Min(1) Long offerId) {
     }
 
     public record Pay(
@@ -141,17 +163,42 @@ public final class Requests {
     public record Cancel(String reason) {
     }
 
-    /** 发布求购（P08 的「我要求购」模式）：只登记诉求，不做在售匹配（Q05） */
+    /** 手动搜在售商品时可以附带预算。未填与零分别表示不限和只接受赠送。 */
+    public record GoodsFilter(
+            @DecimalMin(value = "0", message = "最低价不能为负数")
+            @Digits(integer = 8, fraction = 2, message = "最低价最多 8 位整数、2 位小数") BigDecimal minPrice,
+            @DecimalMin(value = "0", message = "最高价不能为负数")
+            @Digits(integer = 8, fraction = 2, message = "最高价最多 8 位整数、2 位小数") BigDecimal maxPrice,
+            Boolean excludeMine) {
+    }
+
+    /** 只接收用户确认的公开内容，不传找物时的输入历史。 */
     public record PublishWant(
             @NotBlank(message = "请填求购标题")
             @Size(min = 4, max = 40, message = "标题 4—40 个字")
             String title,
 
+            @Size(max = 200, message = "求购说明最多 200 个字")
+            String description,
+
             @DecimalMin(value = "0", message = "期望价不能是负数")
+            @Digits(integer = 8, fraction = 2, message = "期望价最多 8 位整数、2 位小数")
             BigDecimal rangeMin,
 
             @DecimalMin(value = "0", message = "期望价不能是负数")
+            @Digits(integer = 8, fraction = 2, message = "期望价最多 8 位整数、2 位小数")
             BigDecimal rangeMax) {
+        public PublishWant {
+            title = title == null ? null : title.strip();
+            description = description == null || description.isBlank() ? null : description.strip();
+        }
+    }
+
+    public record WantAlert(@NotNull(message = "请选择提醒状态") Boolean enabled,
+                            @NotNull(message = "请刷新求购后重试") @Min(1) Integer revision) {
+    }
+
+    public record WantStatus(@NotNull(message = "请选择求购状态") Boolean open) {
     }
 
     public record Verify(
